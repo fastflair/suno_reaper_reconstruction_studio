@@ -1,22 +1,25 @@
-# Suno-to-REAPER Reconstruction Studio — Starter v1.0
+# Suno-to-REAPER Reconstruction Studio — v2.0
 
 A local Windows utility for preparing one Suno song export for a REAPER reconstruction session.
 
 ## What it does
 
-- Finds WAV/WAVE and MIDI files in one song folder.
-- Analyzes WAV metadata and calculates duration, peak, RMS, DC offset and near-full-scale sample counts.
-- Classifies stems from filenames (best effort).
-- Suggests likely WAV/MIDI pairings using filenames.
-- Writes a JSON manifest, CSV inventory, Markdown report and REAPER Lua importer.
-- Imports each WAV and MIDI file onto a separate REAPER track.
+Everything happens before REAPER: the tool analyzes one Suno song's stems and MIDI, then writes a script that builds a ready-to-work REAPER project.
+
+- **Stem analysis:** loudness (LUFS), true peak, dynamics (PLR), clipping, DC offset, stereo phase, high-frequency cutoff, band balance, alignment against the full mix, and the stems' actual tuning (A4 in Hz).
+- **MIDI-to-WAV matching with confidence:** combines file names, instrument category, the MIDI drum channel and register, and the audio itself: whether the MIDI note timings line up with the stem's attacks, and whether its pitches match the stem's harmonic content. Generically named MIDI files are matched by content.
+- **MIDI note and chord analysis:** tempo map (Suno writes a tempo event on every beat), key, per-part range, velocity spread, timing against the grid, polyphony, and a chord chart per half bar.
+- **Clean MIDI parts:** each Suno MIDI file is split into one file per instrument (Suno labels parts with General MIDI instruments) at a single steady tempo, with stray drum hits separated. Note timing is kept within a millisecond of the original, so the parts still line up with the audio.
+- **Instrument suggestions** per stem, from the instruments Suno transcribed and the sound of the stem.
+- **REAPER project template:** one folder per stem holding the Suno audio and its MIDI parts, a virtual instrument on each MIDI track (from `instruments.json`), MIDI input and monitoring set up, colors, project sample rate and tempo, and a marker at every chord change.
+- **Optional retuning**, for example to A4 = 432 Hz (`--tuning 432`).
 - Never changes the source WAV or MIDI files.
 
 ## What it does not do
 
 - Does not log in to Suno or download files automatically.
 - Does not create MIDI. Export MIDI in Suno Studio where available.
-- Does not automatically repair or time-align stems.
+- Does not automatically repair or time-align stems (it measures and reports offsets).
 - Does not create a final mix or master.
 - Does not prove human authorship or change the origin of AI-generated audio.
 
@@ -89,37 +92,53 @@ Then activate the environment again.
 python .\suno_reaper_studio.py "D:\MusicProjects\Song_001"
 ```
 
-Optional separate output folder:
+Options:
 
-```powershell
-python .\suno_reaper_studio.py "D:\MusicProjects\Song_001" --output "D:\MusicProjects\Song_001\Studio_Prep"
-```
+| Option | What it does |
+|---|---|
+| `--output FOLDER` | Where to write the results (default: `SONG\_reconstruction_studio`) |
+| `--tuning 432` | Retune the audio stems to this A4 reference in REAPER. The stems' current tuning is measured first, and the shift is applied as item pitch, so tempo is unchanged. Set your virtual instruments' master tune to match. |
+| `--instruments FILE` | Instrument plugin list to use (default: `instruments.json` next to the script) |
+| `--min-part-notes N` | Skip MIDI parts with fewer notes (default 8; tiny parts are usually transcription noise) |
+| `--path-style auto/windows/posix` | How file paths are written for REAPER (default `auto`, see below) |
 
 The tool creates:
 
 ```text
 _reconstruction_studio\
-    manifest.json
-    production_report.md
-    audio_inventory.csv
-    REAPER_IMPORT.lua
+    manifest.json           every measurement, in machine-readable form
+    production_report.md    the readable report: instrument suggestions, chord chart, MIDI parts, matching
+    audio_inventory.csv     one row per stem
+    REAPER_IMPORT.lua       builds the REAPER project
+    midi_parts\            cleaned MIDI, one file per instrument part
 ```
 
 Open `production_report.md` to inspect the analysis.
 
+### Running from WSL
+
+If you run the tool inside WSL while REAPER runs on Windows, keep the song on a Windows drive and use the `/mnt/...` path:
+
+```bash
+python3 suno_reaper_studio.py /mnt/f/music/7_bells --tuning 432
+```
+
+Paths in `REAPER_IMPORT.lua` are converted to Windows form (`F:\music\...`) automatically.
+
+### Choosing instruments
+
+Edit `instruments.json` to name the plugins you own for each role (piano, bass, guitar, strings, harp, synth_pad, drums and so on). Use names as REAPER's FX browser shows them, such as `"VST3i: LABS (Spitfire Audio)"`. The first plugin REAPER finds is loaded; otherwise ReaSynth (or ReaSynDr for drums) is used.
+
 ## 4. Import into REAPER
 
 1. Launch REAPER and create a **new empty project**.
-2. Save it in the song's reconstruction output folder.
-3. Place the edit cursor at 0:00.
-4. Open `Actions` > `Show action list`.
-5. Choose `ReaScript` > `Load` (or the Load button in the action list).
-6. Select `REAPER_IMPORT.lua`.
-7. Run the newly loaded action.
+2. Open `Actions` > `Show action list`, then `New action` > `Load ReaScript...` and select `REAPER_IMPORT.lua`.
+3. Run the newly loaded action.
+4. Save the project in the song's output folder.
 
-The script creates one track per WAV and MIDI file. Audio tracks are named `REF - ...`; MIDI tracks are named `MIDI - ...`.
+The script sets the project sample rate and tempo, then creates one folder per stem. Each folder holds the Suno audio (`Strings (Suno stem)`) and one track per MIDI part (`Strings - Orchestral Harp (MIDI)`) with an instrument loaded. MIDI tracks start muted; unmute or solo one to compare it with the stem. A full-mix reference, if present, is muted at the top. Chord names are added as markers.
 
-**Important:** The script intentionally refuses to run if the current project already contains tracks. This prevents accidental insertion into an existing project. It inserts at the current edit cursor, so start at 0:00.
+**Important:** The script refuses to run if the current project already contains tracks, to avoid inserting into an existing project. Every file is placed at 0:00 regardless of the edit cursor.
 
 ## 5. Reconstruct a track
 

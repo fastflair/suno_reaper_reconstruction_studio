@@ -1,0 +1,27 @@
+{
+  "_comment": "Instrument plugins for the MIDI tracks REAPER_IMPORT.lua creates. For each role, plugins are tried in order and the first one REAPER finds is loaded; if none is found, ReaSynth (or ReaSynDr for drums) is used. Write names as REAPER's FX browser shows them, e.g. \"VST3i: LABS (Spitfire Audio)\" or \"VSTi: MT-PowerDrumKit (Manda Audio)\". Roles come from the General MIDI instrument Suno assigned to each part.",
+  "_examples": {
+    "piano": ["VST3i: LABS (Spitfire Audio)"],
+    "drums": ["VSTi: MT-PowerDrumKit (Manda Audio)", "ReaSynDr"]
+  },
+  "default": ["ReaSynth"],
+  "drums": ["ReaSynDr"],
+  "piano": [],
+  "chromatic_percussion": [],
+  "organ": [],
+  "guitar": [],
+  "bass": [],
+  "strings": [],
+  "harp": [],
+  "ensemble": [],
+  "choir": [],
+  "brass": [],
+  "reed": [],
+  "pipe": [],
+  "synth_lead": [],
+  "synth_pad": [],
+  "synth_fx": [],
+  "ethnic": [],
+  "percussive": [],
+  "sound_fx": []
+}
