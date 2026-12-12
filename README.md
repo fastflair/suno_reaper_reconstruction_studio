@@ -150,7 +150,8 @@ Keep untouched copies of the Suno exports and retain your Suno project details, 
 
 This tool is free to use. If it saves you time, voluntary tips are appreciated:
 
-**XRP:** `rhszv2Ghe8NbqPDmmdJvJ4Cq2E3hjfYnYh`
+**XRP:** `rhszv2Ghe8NbqPDmmdJvJ4Cq2E3hjfYnYh`  
+**Venmo:** [@fastflair](https://venmo.com/u/fastflair)
 
 ## License
 
