@@ -12,7 +12,7 @@ Everything happens before REAPER: the tool analyzes one Suno song's stems and MI
 - **Clean MIDI parts:** each Suno MIDI file is split into one file per instrument (Suno labels parts with General MIDI instruments) at a single steady tempo, with stray drum hits separated. Note timing is kept within a millisecond of the original, so the parts still line up with the audio.
 - **Instrument suggestions** per stem, from the instruments Suno transcribed and the sound of the stem.
 - **REAPER project template:** one folder per stem holding the Suno audio and its MIDI parts, a virtual instrument on each MIDI track (from `instruments.json`), MIDI input and monitoring set up, colors, project sample rate and tempo, and a marker at every chord change.
-- **Optional retuning**, for example to A4 = 432 Hz (`--tuning 432`).
+- **Tuning help:** measures the stems' tuning so you can retune the finished song, for example to A4 = 432 Hz (see [Retune the finished song to 432 Hz](#retune-the-finished-song-to-432-hz)).
 - Never changes the source WAV or MIDI files.
 
 ## What it does not do
@@ -31,7 +31,7 @@ Everything happens before REAPER: the tool analyzes one Suno song's stems and MI
    ```powershell
    python .\suno_reaper_studio.py "D:\MusicProjects\Song_001"
    ```
-4. Open the generated `_reconstruction_studio\production_report.md`, then run `REAPER_IMPORT.lua` in a new, empty REAPER project to import the stems and MIDI.
+4. Open the generated `_reconstruction_studio\production_report.md`, then run `REAPER_IMPORT.lua` in a new, empty REAPER project ([section 4](#4-import-into-reaper)) and follow the rebuild steps in [section 5](#5-rebuild-the-song-in-reaper).
 
 **First test song:** pick one with guitar, bass, drums and vocals. That exercises the whole workflow across several instrument types.
 
@@ -97,7 +97,7 @@ Options:
 | Option | What it does |
 |---|---|
 | `--output FOLDER` | Where to write the results (default: `SONG\_reconstruction_studio`) |
-| `--tuning 432` | Retune the audio stems to this A4 reference in REAPER. The stems' current tuning is measured first, and the shift is applied as item pitch, so tempo is unchanged. Set your virtual instruments' master tune to match. |
+| `--tuning 432` | Retune the audio stems at import (item pitch; tempo unchanged). **Not recommended:** your virtual instruments then have to be retuned one by one to match. Retuning the finished song is simpler; see [section 6](#retune-the-finished-song-to-432-hz). |
 | `--instruments FILE` | Instrument plugin list to use (default: `instruments.json` next to the script) |
 | `--min-part-notes N` | Skip MIDI parts with fewer notes (default 8; tiny parts are usually transcription noise) |
 | `--path-style auto/windows/posix` | How file paths are written for REAPER (default `auto`, see below) |
@@ -120,7 +120,7 @@ Open `production_report.md` to inspect the analysis.
 If you run the tool inside WSL while REAPER runs on Windows, keep the song on a Windows drive and use the `/mnt/...` path:
 
 ```bash
-python3 suno_reaper_studio.py /mnt/f/music/7_bells --tuning 432
+python3 suno_reaper_studio.py /mnt/f/music/7_bells
 ```
 
 Paths in `REAPER_IMPORT.lua` are converted to Windows form (`F:\music\...`) automatically.
@@ -131,54 +131,128 @@ Edit `instruments.json` to name the plugins you own for each role (piano, bass, 
 
 ## 4. Import into REAPER
 
-1. Launch REAPER and create a **new empty project**.
-2. Open `Actions` > `Show action list`, then `New action` > `Load ReaScript...` and select `REAPER_IMPORT.lua`.
-3. Run the newly loaded action.
-4. Save the project in the song's output folder.
+1. Open REAPER and create a **new, empty project** (`File` > `New project`).
+2. Open `Actions` > `Show action list`. Click `New action` > `Load ReaScript...`, select `REAPER_IMPORT.lua` in the song's `_reconstruction_studio` folder, then click `Run`.
+3. If REAPER asks about MIDI import options or the tempo map while files load, answer **No** to importing the tempo map. The script has already set the project tempo, and the cleaned MIDI parts use that same tempo.
+4. Read the summary message, and check REAPER's console window if one opens: it lists any file that couldn't be found or any track where no instrument plugin could be loaded.
+5. Save the project (`File` > `Save project as...`) into the `_reconstruction_studio` folder. Leave "copy media" off: the project references the original Suno files, so don't move or rename them afterwards.
 
-The script sets the project sample rate and tempo, then creates one folder per stem. Each folder holds the Suno audio (`Strings (Suno stem)`) and one track per MIDI part (`Strings - Orchestral Harp (MIDI)`) with an instrument loaded. MIDI tracks start muted; unmute or solo one to compare it with the stem. A full-mix reference, if present, is muted at the top. Chord names are added as markers.
+What you get:
 
-**Important:** The script refuses to run if the current project already contains tracks, to avoid inserting into an existing project. Every file is placed at 0:00 regardless of the edit cursor.
+- **One folder track per stem** (`STRINGS`, `BASS` ...). Inside: the Suno audio (`Strings (Suno stem)`) and one track per instrument part from Suno's MIDI (`Strings - Orchestral Harp (MIDI)`), each with a virtual instrument loaded. The folder track works as a bus for the stem and its rebuild.
+- **MIDI tracks start muted**, so the song first plays exactly as Suno made it. MIDI input and monitoring are switched on for them, so you can also play the instrument from a keyboard.
+- **Chord markers** along the timeline (from the report's chord chart), with the project tempo and time signature already set, so the grid follows the song.
+- A full-mix reference, if your folder had one, muted at the top.
 
-## 5. Reconstruct a track
+The script refuses to run in a project that already has tracks, and places every file at 0:00 whatever the edit cursor position.
 
-For each MIDI/audio pair:
+### If you ran the tool with `--tuning 432`
 
-1. Solo the reference WAV and listen.
-2. Solo the corresponding MIDI track and inspect its notes.
-3. If the MIDI is useful, assign a virtual instrument to that MIDI track.
-4. Correct pitches, note lengths, timing, velocities and articulations.
-5. Compare the new instrument render against the original Suno stem in the full arrangement.
-6. Keep the original if the replacement is not clearly better.
+The Suno stems were imported shifted down to 432 Hz, but your virtual instruments are still at 440 Hz, so they will sound out of tune against the stems. Put the stems back to normal tuning and retune the finished song instead ([section 6](#retune-the-finished-song-to-432-hz)):
 
-MIDI may omit guitar string choice, pick direction, slides, bends, muting and realistic strumming. These often need manual editing or a phrase-based guitar instrument library.
+1. Click in the track area and press **Ctrl+A** to select all items.
+2. Press **F2** to open **Media Item Properties** (the title shows how many items are selected).
+3. In **Take properties**, change **Pitch adjust (semitones)** to **0**.
+4. Click **OK**.
 
-## 6. Suggested first pass
+## 5. Rebuild the song in REAPER
 
-Do not rebuild every stem. Start with one song and identify the two weakest parts.
+Work through one stem at a time. Open `production_report.md` next to REAPER: it lists, for each stem, what Suno transcribed, the suggested instrument and any audio problems.
 
-- Bass: often relatively straightforward to compare and reconstruct.
-- Keys/piano: MIDI can be useful if the stem is clear.
-- Drums: compare the Suno stem with a MIDI drum arrangement before replacing it.
-- Guitar: use MIDI as a draft; guitar articulation and strumming need extra attention.
-- Vocals: retain the original vocal stem unless you have a genuinely new vocal performance to substitute.
+1. **Listen to the original.** Solo the stem's folder track and play the song.
+2. **Hear the MIDI version.** Unmute one MIDI part, then switch between it and the Suno stem by muting and unmuting each.
+3. **Load a better instrument.** The built-in ReaSynth is only a placeholder. Open the track's FX (click the `FX` button) and replace it with a real piano, bass, string, harp or drum instrument. Once you know your favourites, add them to `instruments.json`, and future imports will load them automatically.
+4. **Edit the notes.** Double-click a MIDI item to open the MIDI editor:
+   - Fix wrong pitches and remove stray notes, since Suno's MIDI is a transcription.
+   - Set note lengths and velocities.
+   - If the report says velocities are all the same or the timing is perfectly on the grid, use `Edit` > `Humanize notes...` lightly.
+5. **Decide what to keep.** For each part, choose one of three options:
+   - Keep the Suno stem.
+   - Layer the rebuilt part under it.
+   - Replace it: mute the Suno stem and keep the rebuilt part.
+
+   Keep the original wherever the rebuild isn't clearly better.
+6. **Fix audio problems** the report lists for stems you keep:
+   - High-pass filters on stems that shouldn't carry low end.
+   - Narrowing phasey stereo.
+   - Repairing clipping.
+   - Not boosting above a high-frequency cutoff.
+
+Tips by instrument:
+
+- **Bass:** usually the easiest and most rewarding part to rebuild. Keep it mono in the low end.
+- **Drums and percussion:** use the drum MIDI to trigger a drum sampler. Layering kick and snare samples under the Suno drums adds punch.
+- **Keys, strings and harp:** the MIDI is often close; a good sample library makes a big difference quickly.
+- **Guitar:** treat the MIDI as a sketch. Strumming, slides, bends and muting need editing or a phrase-based guitar library; re-playing is best if you can.
+- **Vocals:** keep the Suno vocal unless you have a real new vocal performance. The vocal MIDI is a melody guide, not a replacement.
+
+## 6. Mix and export
+
+1. **Gain-stage.** Pull stem and instrument levels down so the loudest parts peak around −10 to −6 dBFS before adding effects.
+2. **Mix.** Balance the folders, then add EQ, compression and reverb on the folder tracks.
+3. **Check loudness.** Put a loudness meter on the master (JS: Loudness Meter Peak/RMS/LUFS). A common target for streaming is about −14 LUFS integrated with true peak at or below −1 dBTP.
+4. **Check for clipping.** Play the loudest part and watch the master meter. If it hits 0 dB (red), lower the master fader a little.
+5. **Keep your originals.** Keep the Suno files and your Suno project details along with the REAPER project.
+
+### Render settings
+
+Open `File` > `Render...` and use:
+
+| Setting | Value |
+|---|---|
+| Source | **Master mix** |
+| Bounds (dropdown next to Source) | **Entire project** |
+| Tail | Tick it (1000 ms) if you added reverb or delay, so the last echo isn't cut off |
+| Directory | Your output folder, e.g. `F:\reconstruction_studio\7_bells` |
+| File name | A clear name, e.g. **`7_bells_440`** (the default `$project` would overwrite the same file on every render) |
+| Sample rate | **48000** Hz (Suno's stems are 48 kHz) |
+| Channels | **Stereo** |
+| Render speed (dropdown on the right) | **Offline render, full speed** |
+| Resample mode | **Sinc Interpolation: 192pt** |
+| Format | **WAV**, WAV bit depth **24 bit PCM** |
+| Dither | Off (not needed at 24-bit) |
+
+Leave the other options at their defaults. Click **Dry run (no output)** first if you want REAPER to measure the song without writing a file: its peak should stay below about −1 dB. Then click **Render 1 file**.
+
+### Retune the finished song to 432 Hz
+
+Build and mix the song at normal tuning, then shift the finished render once. Everything moves together, so no instrument needs retuning, and the audio is only pitch-shifted once.
+
+1. Render the finished song as above, e.g. `7_bells_440.wav`.
+2. Create a new project (`File` > `New project`) and drag the WAV into it.
+3. Click the item to select it and press **F2** to open **Media Item Properties**.
+4. In **Pitch adjust (semitones)**, enter the shift:
+   - **−0.3177** if your stems are at standard A4 = 440 Hz.
+   - Otherwise check the **Tuning** line in `production_report.md`. For example, "A4 = 439.67 Hz" needs **−0.3047**. The formula is 12 × log2(432 ÷ measured A4).
+5. Under **Take pitch shift/time stretch mode**, change the first dropdown from **Project default** to the **élastique … Pro** entry. The version number varies with your REAPER version. Leave the box next to it at its default.
+6. Click **OK**. Leave "Preserve pitch when changing rate" as it is, and don't change the playback rate: the pitch adjust alone keeps the length and tempo the same.
+7. Render again with the same settings, and name the file **`7_bells_432`**.
 
 ## 7. Troubleshooting
 
-**`ModuleNotFoundError: No module named 'soundfile'`**  
+**`ModuleNotFoundError: No module named 'soundfile'` (or `scipy`)**  
 Activate the virtual environment and run `pip install -r requirements.txt`.
 
 **No WAV files found**  
 Check that the Suno WAV exports are in the folder passed to the script. Subfolders are searched too.
 
-**MIDI matching suggestions are wrong**  
-Matching is filename-based only. Verify and rename tracks in REAPER after listening.
+**A MIDI file ended up in the wrong folder, or in its own "MIDI: ..." folder**  
+Check the report's "Matching details" table. Low-confidence matches get their own folder rather than a guess. Drag the tracks into the right folder in REAPER, or rename the MIDI file to match its stem and run the tool again.
 
 **REAPER says the project is not empty**  
 Create a new project tab and run the importer there.
 
-**Files are inserted at the wrong position**  
-Place the REAPER edit cursor at 0:00 before running the script. This starter does not automatically time-align stems.
+**"Missing file" in REAPER's console**  
+The original files were moved or renamed after running the tool, or the path isn't reachable from Windows. If you ran the tool in WSL, the song must be on a Windows drive (`/mnt/c`, `/mnt/f` ...). Run the tool again after moving files.
+
+**"No instrument plugin could be loaded" in REAPER's console**  
+A name in `instruments.json` doesn't match REAPER's FX browser exactly. The track is left without an instrument; add one through the track's `FX` button.
+
+**A MIDI part sounds out of time with the stem**  
+Make sure you answered No to importing the MIDI tempo map, so the project stays at the tempo the script set. If the report warns that the tempo really changes during the song, the audio and MIDI still line up, but the bar grid will drift slightly.
+
+**Rebuilt instruments sound out of tune against the stems**  
+The stems were probably imported with `--tuning 432`. Set their pitch back to 0 (see [If you ran the tool with `--tuning 432`](#if-you-ran-the-tool-with---tuning-432)) and retune the finished song instead.
 
 ## 8. Provenance
 
