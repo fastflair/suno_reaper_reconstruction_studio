@@ -14,9 +14,14 @@ env/
 *.rpp-bak
 *.reapeaks
 
-# Generated outputs
-*_manifest.json
-*_inventory.csv
+# Generated outputs (suno_reaper_studio.py)
+# Default output folder
+_reconstruction_studio/
+# Output files, in case --output points somewhere inside the repo
+manifest.json
+production_report.md
+audio_inventory.csv
+REAPER_IMPORT.lua
 
 # OS / editor
 .DS_Store
