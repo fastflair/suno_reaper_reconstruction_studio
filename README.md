@@ -20,6 +20,18 @@ A local Windows utility for preparing one Suno song export for a REAPER reconstr
 - Does not create a final mix or master.
 - Does not prove human authorship or change the origin of AI-generated audio.
 
+## Quick start
+
+1. Install Python 3.10+ and the dependencies (see [section 2](#2-install-python-dependencies-windows-powershell)).
+2. Put one Suno song's WAV stems (and any MIDI files) in a single folder, e.g. `D:\MusicProjects\Song_001\`.
+3. Run:
+   ```powershell
+   python .\suno_reaper_studio.py "D:\MusicProjects\Song_001"
+   ```
+4. Open the generated `_reconstruction_studio\production_report.md`, then run `REAPER_IMPORT.lua` in a new, empty REAPER project to import the stems and MIDI.
+
+**First test song:** pick one with guitar, bass, drums and vocals. That exercises the whole workflow across several instrument types.
+
 ## 1. Export from Suno
 
 Create a separate folder for each song, for example:
@@ -43,11 +55,18 @@ D:\MusicProjects\Song_001\
     Bass.mid
 ```
 
-Suno's available stem names and MIDI export availability can vary by song and current Studio interface. If MIDI is unavailable for a stem, leave it out.
+MIDI files are optional. Export them from Suno Studio using **Get MIDI** where available. Suno's available stem names and MIDI export availability can vary by song and current Studio interface. If MIDI is unavailable for a stem, leave it out.
 
 ## 2. Install Python dependencies (Windows PowerShell)
 
-Install Python 3.10 or newer. Extract this ZIP, open PowerShell in the extracted folder, and run:
+Install Python 3.10 or newer and Git. Clone this repository and open PowerShell in its folder:
+
+```powershell
+git clone https://github.com/fastflair/suno_reaper_reconstruction_studio.git
+cd suno_reaper_reconstruction_studio
+```
+
+(Or use **Code > Download ZIP** on GitHub and extract it.) Then run:
 
 ```powershell
 py -3 -m venv .venv
@@ -145,6 +164,21 @@ Place the REAPER edit cursor at 0:00 before running the script. This starter doe
 ## 8. Provenance
 
 Keep untouched copies of the Suno exports and retain your Suno project details, prompts, lyrics, melody references and editing history. This workflow is for production quality and creative reconstruction, not for disguising AI-generated material or evading distributor classification rules.
+
+## Roadmap
+
+Version 2 will be built around real Suno exports rather than assumptions. Planned upgrades, in priority order:
+
+1. Automatic MIDI-to-WAV matching with better confidence scoring.
+2. MIDI note and chord analysis.
+3. Automatic instrument recommendations based on stem content.
+4. REAPER project templates with virtual instrument routing.
+5. Original-versus-reconstructed audio comparisons.
+6. Automated mixing and mastering quality checks.
+
+### Help shape version 2
+
+Run the tool on a representative song (ideally one with guitar, bass, drums and vocals) and [open an issue](https://github.com/fastflair/suno_reaper_reconstruction_studio/issues) with the generated `manifest.json`, `production_report.md` and a few representative MIDI files. Only share material you have the rights to share.
 
 ## Support this project
 
