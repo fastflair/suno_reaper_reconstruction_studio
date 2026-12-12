@@ -186,9 +186,9 @@ Plugins start on their default sound (Surge XT's is a plain "Init" saw wave). To
 | `Suno Bass` | bass parts | a Surge XT patch from the **Basses** category |
 | `Suno Pad` | synth pads | a Surge XT **Pads** patch |
 | `Suno Strings` | string ensembles | a Surge XT strings-like pad |
-| `Suno Voice` | choir and synth voice guide parts | a Surge XT **Vox** or soft lead patch |
+| `Suno Voice` | choir and synth voice guide parts | a choir-like Surge XT **Pads** patch, or a soft **Leads** or **Winds** patch (avoid **Vocoder**: it needs an audio input) |
 
-To save one: open the plugin on any track, choose the sound, then click **`+`** (top right of the FX window) > **Save preset...** and type the exact name. REAPER remembers presets per plugin, so this works in every project. Until a preset exists, the import loads the plugin's default sound and REAPER's console lists the missing names. You can rename them or add other roles (for example `"harp"` or `"default"`) in `instruments.json`.
+To save one: open the plugin on any track, choose the sound, then click **`+`** (top right of the FX window) > **Save preset...** and type the exact name. Use REAPER's **`+`** button, not the plugin's own save function (for example Surge XT's "Save patch"), which the import script can't load. REAPER remembers presets per plugin, so this works in every project. Until a preset exists, the import loads the plugin's default sound and REAPER's console lists the missing names. You can rename them or add other roles (for example `"harp"` or `"default"`) in `instruments.json`.
 
 ## 4. Import into REAPER
 
