@@ -12,6 +12,7 @@ import base64
 import csv
 import json
 import math
+import os
 import platform
 import re
 import struct
@@ -1162,6 +1163,9 @@ def load_instruments(path):
         try:
             user = json.loads(path.read_text(encoding="utf-8"))
             config.update({k: v for k, v in user.items() if isinstance(v, list)})
+            if isinstance(user.get("parts"), dict):
+                config["parts"] = {k: v for k, v in user["parts"].items()
+                                   if isinstance(v, dict) and v.get("plugin")}
             if isinstance(user.get("presets"), dict):
                 config["presets"] = {k: v for k, v in user["presets"].items() if isinstance(v, str) and v}
         except (OSError, ValueError) as e:
@@ -1181,6 +1185,107 @@ def instrument_preset(role, config):
     """The REAPER preset name to load for a part's role, if instruments.json names one."""
     presets = config.get("presets") or {}
     return presets.get(role) or presets.get("drums" if role == "drums" else "default")
+
+
+def part_instrument(stem, part_name, role, config):
+    """(plugin candidates, preset, plugin the preset belongs to) for one MIDI part.
+    instruments.json > parts is checked first ("Stem/Part name", then "Stem/role"), then presets by role."""
+    parts = config.get("parts") or {}
+    entry = parts.get(f"{stem}/{part_name}") or parts.get(f"{stem}/{role}")
+    candidates = instrument_candidates(role, config)
+    if entry:
+        return list(dict.fromkeys([entry["plugin"], *candidates])), entry.get("preset"), entry["plugin"]
+    return candidates, instrument_preset(role, config), None
+
+
+def plugin_key(name):
+    """'VST3i: Surge XT (Surge Synth Team) (2->6ch)' -> 'surge xt (surge synth team)' for comparing names."""
+    name = re.sub(r"^[A-Za-z0-9]+i?:\s*", "", name.strip())
+    name = re.sub(r"\s*\((?:\d+ out|\d+->\d+ch|\d+ch)\)$", "", name)
+    return name.lower()
+
+
+def reaper_preset_names():
+    """Preset names per plugin from REAPER's presets folder (Windows, seen from WSL or natively)."""
+    roots = [Path(os.environ["APPDATA"]) / "REAPER"] if os.environ.get("APPDATA") else []
+    roots += sorted(Path("/mnt/c/Users").glob("*/AppData/Roaming/REAPER")) if Path("/mnt/c/Users").is_dir() else []
+    names = {}
+    for root in roots:
+        for f in (root / "presets").glob("*.ini"):
+            try:
+                text = f.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            plugin = re.sub(r"^(vst3?|clap|js)-", "", f.stem, flags=re.I).lower()
+            names.setdefault(plugin, set()).update(re.findall(r"^Name=(.+?)\s*$", text, re.M))
+    return names
+
+
+def learn_presets(rpp, instruments_path):
+    """Read a saved REAPER project and record each MIDI part's plugin and preset in instruments.json."""
+    text = rpp.read_text(encoding="utf-8", errors="replace")
+    known = reaper_preset_names()
+    learned, skipped = {}, []
+    tracks = []          # (track name, [[plugin, preset, bypassed], ...])
+    bypass = False
+    for line in text.splitlines():
+        t = line.strip()
+        if t.startswith("<TRACK"):
+            tracks.append([None, []])
+        elif not tracks:
+            continue
+        elif t.startswith("NAME ") and tracks[-1][0] is None:
+            tracks[-1][0] = t[5:].strip().strip('"')
+        elif t.startswith("BYPASS "):
+            bypass = t.split()[1] == "1"
+        elif t.startswith(("<VST ", "<VST3 ", "<CLAP ")):
+            q = re.findall(r'"([^"]*)"', t)
+            if q and re.match(r"^[A-Za-z0-9]+i:", q[0]):  # instruments only
+                tracks[-1][1].append([q[0], None, bypass])
+        elif t.startswith("PRESETNAME ") and tracks[-1][1] and tracks[-1][1][-1][1] is None:
+            tracks[-1][1][-1][1] = t[len("PRESETNAME "):].strip().strip('"') or None
+
+    for track_name, fxs in tracks:
+        mt = re.match(r"^(.+?) - (.+) \(MIDI\)$", track_name or "")
+        active = [f for f in fxs if not f[2]]
+        if not mt or not active:
+            continue
+        plugin, preset, _ = active[0]
+        if not preset:
+            skipped.append(f"{track_name}: no preset loaded")
+            continue
+        pk = plugin_key(plugin)
+        if known and not any(preset in v for k, v in known.items() if k in pk or pk.startswith(k)):
+            skipped.append(f"{track_name}: \"{preset}\" is not one of your saved REAPER presets for {plugin}")
+            continue
+        learned[f"{mt.group(1)}/{mt.group(2)}"] = {
+            "plugin": re.sub(r"\s*\((?:\d+ out|\d+->\d+ch|\d+ch)\)$", "", plugin), "preset": preset}
+
+    # Also "Stem/role" fallbacks, so other songs whose parts Suno names differently get the same sound.
+    by_role = {}
+    for key, v in learned.items():
+        stem, part = key.split("/", 1)
+        role = ("drums" if part == "Drums" else
+                gm_role(GM_NAMES.index(part)) if part in GM_NAMES else None)
+        if role:
+            by_role.setdefault(f"{stem}/{role}", []).append(v)
+    for key, vs in by_role.items():
+        if len({(v["plugin"], v["preset"]) for v in vs}) == 1:
+            learned.setdefault(key, vs[0])
+
+    data = json.loads(instruments_path.read_text(encoding="utf-8")) if instruments_path.is_file() else {}
+    parts = data.get("parts") if isinstance(data.get("parts"), dict) else {}
+    parts.update(learned)
+    data["parts"] = dict(sorted(parts.items()))
+    instruments_path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(f"Learned {len(learned)} part sound(s) from {rpp.name} into {instruments_path}")
+    for k, v in sorted(learned.items()):
+        print(f"  {k}: {v['plugin']} / {v['preset']}")
+    if skipped:
+        print("Skipped:")
+        for x in skipped:
+            print(f"  {x}")
+    return learned
 
 
 # ---------------------------------------------------------------- outputs
@@ -1284,7 +1389,7 @@ for _, t in ipairs(TRACKS) do
       local fx = reaper.TrackFX_AddByName(track, name, false, 1)
       if fx >= 0 then
         loaded = name
-        if t.preset then
+        if t.preset and (not t.preset_for or name == t.preset_for) then
           if reaper.TrackFX_SetPreset(track, fx, t.preset) then
             presets_loaded = presets_loaded + 1
           else
@@ -1797,7 +1902,7 @@ end
 
 def make_lua(manifest, destination):
     keys = ("name", "path", "kind", "depth", "mute", "color", "fx", "gain_db", "cleanup", "pitch_correct", "synth", "preset",
-            "blend_db")
+            "blend_db", "preset_for")
     tracks = ",\n".join("  " + lua_value({k: t[k] for k in keys if t.get(k) is not None})
                         for t in manifest["reaper_tracks"])
     markers = ",\n".join(f"  {{ {m['time']!r}, {lua_value(m['name'])} }}" for m in manifest["chord_markers"])
@@ -1956,8 +2061,8 @@ def plan_tracks(audio, midi, instruments, low_end=(), blend=False):
         for pf in m.get("part_files", []):
             rows.append({"name": f"{label(m['file'])} - {pf['name']} (MIDI)", "path": pf["reaper_path"],
                          "kind": "midi", "depth": 0, "mute": True, "color": list(CATEGORY_COLORS[cat]),
-                         "fx": instrument_candidates(pf["role"], instruments),
-                         "preset": instrument_preset(pf["role"], instruments),
+                         **dict(zip(("fx", "preset", "preset_for"),
+                                    part_instrument(label(m["file"]), pf["name"], pf["role"], instruments))),
                          "blend_db": DRUM_LAYER_DB if layer_drums and pf["role"] == "drums" else None})
         return rows
 
@@ -2529,7 +2634,10 @@ def prepare(source, output, path_style="auto", instruments_path=None, min_part_n
 
 def main():
     ap = argparse.ArgumentParser(description="Prepare Suno WAV stems and MIDI exports for a REAPER rebuild.")
-    ap.add_argument("source", help="Folder containing one song's WAV stems and optional MIDI exports")
+    ap.add_argument("source", nargs="?", help="Folder containing one song's WAV stems and optional MIDI exports")
+    ap.add_argument("--learn-presets", metavar="PROJECT.rpp",
+                    help="Read a saved REAPER project and store each MIDI part's plugin and preset in "
+                         "instruments.json, so future imports load the same sounds")
     ap.add_argument("--output", help="Output folder (default: SOURCE/_reconstruction_studio)")
     ap.add_argument("--instruments", help="JSON file mapping instrument roles to plugin names "
                                           "(default: instruments.json next to this script, if present)")
@@ -2554,10 +2662,15 @@ def main():
                          "to Windows paths so REAPER on Windows can open them (default: auto)")
     ap.add_argument("--version", action="version", version=f"%(prog)s {VERSION}")
     args = ap.parse_args()
+    inst = Path(args.instruments) if args.instruments else Path(__file__).resolve().parent / "instruments.json"
+    if args.learn_presets:
+        learn_presets(Path(args.learn_presets), inst)
+        return
+    if not args.source:
+        ap.error("give the song folder (or --learn-presets PROJECT.rpp)")
     if args.tuning is not None and not 400 <= args.tuning <= 480:
         ap.error("--tuning should be an A4 frequency between 400 and 480 Hz, e.g. 432")
     src = Path(args.source)
-    inst = Path(args.instruments) if args.instruments else Path(__file__).resolve().parent / "instruments.json"
     prepare(src, Path(args.output) if args.output else src / "_reconstruction_studio",
             args.path_style, inst, args.min_part_notes, args.tuning, not args.no_auto,
             not args.no_sharpen, not args.no_pitch_correct, not args.no_low_end, not args.no_blend)

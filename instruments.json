@@ -9,14 +9,9 @@
       "ReaSynDr"
     ]
   },
-  "_presets_comment": "presets: a REAPER preset name per role, loaded after the plugin. Make one by opening the plugin on any track, choosing a sound, then + > Save preset and typing the name. 'default' covers roles without their own entry; 'drums' covers drum parts. Missing presets are reported in REAPER's console and the plugin keeps its default sound.",
+  "_presets_comment": "presets: a REAPER preset name per role, used when a part has no entry in 'parts'. parts: exact sounds per 'Stem/Part name' (or 'Stem/role'), written by --learn-presets from a saved REAPER project. Save a preset by opening the plugin, choosing a sound, then + > Save preset.",
   "presets": {
-    "drums": "Suno Drums",
-    "piano": "Suno Piano",
-    "bass": "Suno Bass",
-    "synth_pad": "Suno Pad",
-    "ensemble": "Suno Strings",
-    "choir": "Suno Voice"
+    "drums": "Drums"
   },
   "default": [
     "VST3i: Surge XT (Surge Synth Team)",
@@ -48,5 +43,127 @@
   "synth_fx": [],
   "ethnic": [],
   "percussive": [],
-  "sound_fx": []
+  "sound_fx": [],
+  "parts": {
+    "Backing Vocals/Synth Voice": {
+      "plugin": "VST3i: Surge XT (Surge Synth Team)",
+      "preset": "TragicWinds_Vocals"
+    },
+    "Backing Vocals/choir": {
+      "plugin": "VST3i: Surge XT (Surge Synth Team)",
+      "preset": "TragicWinds_Vocals"
+    },
+    "Bass/Acoustic Bass": {
+      "plugin": "VST3i: Surge XT (Surge Synth Team)",
+      "preset": "Bass"
+    },
+    "Bass/bass": {
+      "plugin": "VST3i: Surge XT (Surge Synth Team)",
+      "preset": "Bass"
+    },
+    "Drums/Drums": {
+      "plugin": "VST3i: MT-PowerDrumKit (MANDA AUDIO)",
+      "preset": "Drums"
+    },
+    "Drums/drums": {
+      "plugin": "VST3i: MT-PowerDrumKit (MANDA AUDIO)",
+      "preset": "Drums"
+    },
+    "Guitar/Acoustic Guitar (steel)": {
+      "plugin": "VST3i: Surge XT (Surge Synth Team)",
+      "preset": "Guitar"
+    },
+    "Guitar/Electric Piano 1": {
+      "plugin": "VST3i: Splice INSTRUMENT (Splice)",
+      "preset": "Guitar_Electric"
+    },
+    "Guitar/Pad 2 (warm)": {
+      "plugin": "VST3i: Surge XT (Surge Synth Team)",
+      "preset": "Guitar_Warm"
+    },
+    "Guitar/guitar": {
+      "plugin": "VST3i: Surge XT (Surge Synth Team)",
+      "preset": "Guitar"
+    },
+    "Guitar/piano": {
+      "plugin": "VST3i: Splice INSTRUMENT (Splice)",
+      "preset": "Guitar_Electric"
+    },
+    "Guitar/synth_pad": {
+      "plugin": "VST3i: Surge XT (Surge Synth Team)",
+      "preset": "Guitar_Warm"
+    },
+    "Keyboard/Acoustic Grand Piano": {
+      "plugin": "VST3i: Splice INSTRUMENT (Splice)",
+      "preset": "Keyboard"
+    },
+    "Keyboard/Synth Strings 1": {
+      "plugin": "VST3i: Surge XT (Surge Synth Team)",
+      "preset": "Retro_Choir_Keyboard"
+    },
+    "Keyboard/ensemble": {
+      "plugin": "VST3i: Surge XT (Surge Synth Team)",
+      "preset": "Retro_Choir_Keyboard"
+    },
+    "Keyboard/piano": {
+      "plugin": "VST3i: Splice INSTRUMENT (Splice)",
+      "preset": "Keyboard"
+    },
+    "Strings/Fretless Bass": {
+      "plugin": "VST3i: Surge XT (Surge Synth Team)",
+      "preset": "Bass_Fretless"
+    },
+    "Strings/Orchestral Harp": {
+      "plugin": "VST3i: Splice INSTRUMENT (Splice)",
+      "preset": "Harp"
+    },
+    "Strings/String Ensemble 2": {
+      "plugin": "VST3i: Splice INSTRUMENT (Splice)",
+      "preset": "String-Ensemble"
+    },
+    "Strings/bass": {
+      "plugin": "VST3i: Surge XT (Surge Synth Team)",
+      "preset": "Bass_Fretless"
+    },
+    "Strings/ensemble": {
+      "plugin": "VST3i: Splice INSTRUMENT (Splice)",
+      "preset": "String-Ensemble"
+    },
+    "Strings/harp": {
+      "plugin": "VST3i: Splice INSTRUMENT (Splice)",
+      "preset": "Harp"
+    },
+    "Synth/Electric Bass (finger)": {
+      "plugin": "VST3i: Surge XT (Surge Synth Team)",
+      "preset": "Synth-ElectricBass"
+    },
+    "Synth/Electric Piano 1": {
+      "plugin": "VST3i: Splice INSTRUMENT (Splice)",
+      "preset": "Synth_ClassicStrings"
+    },
+    "Synth/Pad 2 (warm)": {
+      "plugin": "VST3i: Surge XT (Surge Synth Team)",
+      "preset": "Synth_Pad1"
+    },
+    "Synth/bass": {
+      "plugin": "VST3i: Surge XT (Surge Synth Team)",
+      "preset": "Synth-ElectricBass"
+    },
+    "Synth/piano": {
+      "plugin": "VST3i: Splice INSTRUMENT (Splice)",
+      "preset": "Synth_ClassicStrings"
+    },
+    "Synth/synth_pad": {
+      "plugin": "VST3i: Surge XT (Surge Synth Team)",
+      "preset": "Synth_Pad1"
+    },
+    "Vocals/Synth Voice": {
+      "plugin": "VST3i: Surge XT (Surge Synth Team)",
+      "preset": "Flute_Vocals"
+    },
+    "Vocals/choir": {
+      "plugin": "VST3i: Surge XT (Surge Synth Team)",
+      "preset": "Flute_Vocals"
+    }
+  }
 }

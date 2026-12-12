@@ -30,6 +30,9 @@
   and Surge XT.
 - Layers switched on at starting levels: the drum kit under the Suno drums (-8 dB, only with a real
   drum plugin and a high-confidence match) and the sub layer (-12 dB). --no-blend keeps them muted.
+- --learn-presets PROJECT.rpp: reads each MIDI track's active instrument and preset from a saved
+  REAPER project (skipping bypassed plugins and unsaved presets) into instruments.json > parts,
+  keyed "Stem/Part name" with "Stem/role" fallbacks; imports load them per part.
 
 ## 1.0
 - WAV/MIDI inventory and basic audio analysis.

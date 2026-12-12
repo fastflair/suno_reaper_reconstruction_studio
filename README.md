@@ -133,6 +133,7 @@ Options:
 | `--no-sharpen` | Keep the cleanup effect but leave out transient punch and the exciter |
 | `--no-pitch-correct` | Don't add ReaTune to the bass and lead vocal |
 | `--no-low-end` | Don't add the LOW END BOOST tracks |
+| `--learn-presets PROJECT.rpp` | Instead of preparing a song: read a saved REAPER project and store each MIDI part's plugin and preset in `instruments.json` |
 | `--no-blend` | Keep the drum-kit and sub layers muted instead of switching them on at a starting level |
 | `--min-part-notes N` | Skip MIDI parts with fewer notes (default 8; tiny parts are usually transcription noise) |
 | `--path-style auto/windows/posix` | How file paths are written for REAPER (default `auto`, see below) |
@@ -189,6 +190,25 @@ Plugins start on their default sound (Surge XT's is a plain "Init" saw wave). To
 | `Suno Voice` | choir and synth voice guide parts | a choir-like Surge XT **Pads** patch, or a soft **Leads** or **Winds** patch (avoid **Vocoder**: it needs an audio input) |
 
 To save one: open the plugin on any track, choose the sound, then click **`+`** (top right of the FX window) > **Save preset...** and type the exact name. Use REAPER's **`+`** button, not the plugin's own save function (for example Surge XT's "Save patch"), which the import script can't load. REAPER remembers presets per plugin, so this works in every project. Until a preset exists, the import loads the plugin's default sound and REAPER's console lists the missing names. You can rename them or add other roles (for example `"harp"` or `"default"`) in `instruments.json`.
+
+#### Learn your sounds from a finished project (recommended)
+
+Instead of fixed names, you can choose a sound for each part while working on a song, and let the tool remember them:
+
+1. In REAPER, for each MIDI part you like, choose a plugin and a sound. You may swap the plugin: add another instrument and bypass the first one.
+2. Save each sound with **`+`** > **Save preset...**, using any name you like (for example `Keyboard` or `Synth_Pad1`).
+3. Save the project (`Ctrl+S`).
+4. Run:
+
+   ```bash
+   python3 suno_reaper_studio.py --learn-presets "/mnt/f/reconstruction_studio/7_bells/7_bells/7_bells.rpp"
+   ```
+
+The tool reads which plugin and preset each MIDI track uses, skipping bypassed plugins and anything that isn't one of your saved REAPER presets. It writes them into `instruments.json` > `parts`:
+- as `"Stem/Part name"`, for example `"Keyboard/Acoustic Grand Piano"`, for the exact part;
+- as `"Stem/part type"`, for example `"Keyboard/piano"`, as a fallback when another song's parts are named differently.
+
+On every later import, those parts load the same plugin and sound automatically. Run it again whenever you change or add sounds; new entries replace old ones.
 
 ## 4. Import into REAPER
 
