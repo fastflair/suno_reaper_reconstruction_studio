@@ -186,16 +186,14 @@ Keep untouched copies of the Suno exports and retain your Suno project details, 
 
 ## Roadmap
 
-Version 2 will be built around real Suno exports rather than assumptions. Planned upgrades, in priority order:
+Done in 2.0: MIDI-to-WAV matching with confidence scoring, MIDI note and chord analysis, instrument suggestions from stem content, and a REAPER project template with virtual instrument routing.
 
-1. Automatic MIDI-to-WAV matching with better confidence scoring.
-2. MIDI note and chord analysis.
-3. Automatic instrument recommendations based on stem content.
-4. REAPER project templates with virtual instrument routing.
-5. Original-versus-reconstructed audio comparisons.
-6. Automated mixing and mastering quality checks.
+Next:
 
-### Help shape version 2
+1. Original-versus-reconstructed audio comparisons.
+2. Automated mixing and mastering quality checks.
+
+### Help shape the next version
 
 Run the tool on a representative song (ideally one with guitar, bass, drums and vocals) and [open an issue](https://github.com/fastflair/suno_reaper_reconstruction_studio/issues) with the generated `manifest.json`, `production_report.md` and a few representative MIDI files. Only share material you have the rights to share.
 
