@@ -8,6 +8,7 @@ that builds the reconstruction project. Source files are never modified.
 from __future__ import annotations
 
 import argparse
+import base64
 import csv
 import json
 import math
@@ -1068,6 +1069,28 @@ def cleanup_plan(a, midi_item, sharpen=True):
     return plan
 
 
+# ReaTune's saved state (as REAPER writes it in a project), with automatic correction on and the
+# A-minor scale. Byte 96-97 is the 12-bit mask of allowed notes, bit 0 = A, bit 1 = A#, ...
+REATUNE_STATE = ("bnRlcu5e7f4EAAAAAQAAAAAAAAACAAAAAAAAAAQAAAAAAAAACAAAAAAAAAACAAAAAQAAAAAAAAACAAAAAAAAAGgAAAABAAAAAAAQAA==",
+                 "AQAAAAAAAAAeAAAAuAEAAAAAAACtBQAA+gAAADIAAAAyAAAAAAAAAAAAAAAAAAAAAACAQgAAQEEAAAAAAAAgQgEAAAABAAAAAAALAAEA"
+                 "AAAAAAAAAAAAAAAAAAB4AgAA",
+                 "vwEAABAAAAA=",
+                 "AAAQAAAA")
+SCALE_STEPS = {"major": (0, 2, 4, 5, 7, 9, 11), "minor": (0, 2, 3, 5, 7, 8, 10)}
+
+
+def reatune_state(root, mode):
+    """ReaTune state lines with automatic correction to the given key, or None if not supported."""
+    names = {n: i for i, n in enumerate(NOTE_NAMES)} | {n: i for i, n in enumerate(FLAT_NAMES)}
+    if root not in names or mode not in SCALE_STEPS:
+        return None
+    mask = sum(1 << ((names[root] + step - 9) % 12) for step in SCALE_STEPS[mode])
+    body = bytearray(base64.b64decode(REATUNE_STATE[1]))
+    body[0:4] = (1).to_bytes(4, "little")          # automatic correction on
+    body[20:24] = mask.to_bytes(4, "little")       # allowed notes
+    return [REATUNE_STATE[0], base64.b64encode(bytes(body)).decode("ascii"), *REATUNE_STATE[2:]]
+
+
 def is_lead_vocal(a):
     return a["category"] == "vocals" and not re.search(r"backing|harmon|choir|bgv|double", a["file"], re.I)
 
@@ -1692,30 +1715,20 @@ local function add_jsfx(track, filename, desc)
   return -1
 end
 
--- Set a control whose displayed value is text (e.g. a key "G" or a scale "Minor").
-local function set_text(track, fx, word, wanted)
-  local p = find_param(track, fx, word)
-  if not p then return false end
-  wanted = wanted:lower()
-  for i = 0, 400 do
-    local v = i / 400
-    reaper.TrackFX_SetParamNormalized(track, fx, p, v)
-    local _, s = reaper.TrackFX_GetFormattedParamValue(track, fx, p, "")
-    s = s:lower():gsub("^%s+", ""):gsub("%s+$", "")
-    if s == wanted or s:sub(1, #wanted + 1) == wanted .. " " then return true end
-  end
-  return false
-end
-
--- ReaTune automatic pitch correction to the song's key. Returns true if key and scale were set.
+-- ReaTune automatic pitch correction to the song's key. ReaTune's key and scale aren't exposed as
+-- script controls, so the script writes ReaTune's saved state (prepared by the tool) into the track.
 local function add_pitch_correction(track, pc)
   local fx = reaper.TrackFX_AddByName(track, "ReaTune", false, -1)
   if fx < 0 then return false, false end
-  local key_ok = set_text(track, fx, "key", pc.key)
-  local scale_ok = set_text(track, fx, "scale", pc.scale)
-  set_text(track, fx, "correct", "on")
-  set_shown(track, fx, "attack", pc.attack_ms)
-  return true, key_ok and scale_ok
+  if not pc.state then return true, false end
+  local ok, chunk = reaper.GetTrackStateChunk(track, "", false)
+  if not ok then return true, false end
+  local s = chunk:find('<VST "VST: ReaTune', 1, true)
+  local e1 = s and chunk:find("\n", s, true)
+  local close = e1 and chunk:find("\n%s*>", e1)
+  if not close then return true, false end
+  local new = chunk:sub(1, e1) .. table.concat(pc.state, "\n") .. chunk:sub(close)
+  return true, reaper.SetTrackStateChunk(track, new, false)
 end
 """
 
@@ -2370,7 +2383,7 @@ def prepare(source, output, path_style="auto", instruments_path=None, min_part_n
         if auto and pitch_correct and key_pc and (a["category"] == "bass" or is_lead_vocal(a)) \
                 and (a["integrated_lufs"] or -99) > -50:
             a["pitch_correct"] = {"key": key_pc[0], "scale": key_pc[1],
-                                  "attack_ms": 60.0 if a["category"] == "bass" else 40.0}
+                                  "state": reatune_state(key_pc[0], key_pc[1])}
 
     staging = gain_staging(audio) if auto else None
     if staging:
