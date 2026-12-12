@@ -1,6 +1,26 @@
 # Suno-to-REAPER Reconstruction Studio — v2.0
 
-A local Windows utility for preparing one Suno song export for a REAPER reconstruction session.
+A local utility that turns one Suno song (its WAV stems and MIDI files) into a ready-to-work REAPER project, so you can rebuild and remix the song with real instruments.
+
+## How it works, and what to expect
+
+**This tool does not change or clean up the audio itself.** It doesn't remove noise or artifacts, and it doesn't make the song sound sharper or clearer on its own. Your Suno files are never modified. What it does is the slow preparation work, so you can spend your time making the song better in REAPER:
+
+1. **It analyzes the song** (Python, before REAPER):
+   - It measures every stem: loudness, peaks, clipping, stereo problems, missing high frequencies and tuning.
+   - It reads Suno's MIDI: which instruments Suno heard, the notes, tempo, key and chords.
+   - It checks which MIDI file belongs to which stem by comparing the notes with the audio.
+2. **It writes a report** (`production_report.md`) that tells you, stem by stem:
+   - what Suno transcribed;
+   - which instrument to rebuild it with;
+   - which audio problems to fix.
+3. **It builds the REAPER project for you** (`REAPER_IMPORT.lua`):
+   - one folder per stem, with the Suno audio and each MIDI part on its own track with an instrument loaded;
+   - the tempo, key/chord markers and sample rate set;
+   - the render settings filled in.
+4. **You improve the song in REAPER.** Swap in better instruments, fix the MIDI notes, replace or layer the weakest parts, re-record vocals if you can, then mix. These steps are what make the song sound better and less generic. The biggest gains come from replacing parts with real or well-sampled instruments and real performances, not from processing the Suno audio.
+5. **Optional: retune to A4 = 432 Hz** (`RETUNE_TO_432.lua`). This shifts the finished mix down by about a third of a semitone (about −31 cents) without changing its tempo. It makes the song very slightly lower in pitch. It doesn't make it cleaner or sharper, and many listeners can't hear the difference; it's a matter of taste.
+
 
 ## What it does
 
@@ -12,7 +32,7 @@ Everything happens before REAPER: the tool analyzes one Suno song's stems and MI
 - **Clean MIDI parts:** each Suno MIDI file is split into one file per instrument (Suno labels parts with General MIDI instruments) at a single steady tempo, with stray drum hits separated. Note timing is kept within a millisecond of the original, so the parts still line up with the audio.
 - **Instrument suggestions** per stem, from the instruments Suno transcribed and the sound of the stem.
 - **REAPER project template:** one folder per stem holding the Suno audio and its MIDI parts, a virtual instrument on each MIDI track (from `instruments.json`), MIDI input and monitoring set up, colors, project sample rate and tempo, and a marker at every chord change.
-- **Tuning help:** measures the stems' tuning so you can retune the finished song, for example to A4 = 432 Hz (see [Retune the finished song to 432 Hz](#retune-the-finished-song-to-432-hz)).
+- **Render presets and 432 Hz retuning:** the import fills in REAPER's render settings. With `--tuning 432`, a second script retunes the finished mix by the exact amount measured from the stems and renders it (see [Retune the finished song to 432 Hz](#retune-the-finished-song-to-432-hz)).
 - Never changes the source WAV or MIDI files.
 
 ## What it does not do
@@ -97,7 +117,7 @@ Options:
 | Option | What it does |
 |---|---|
 | `--output FOLDER` | Where to write the results (default: `SONG\_reconstruction_studio`) |
-| `--tuning 432` | Retune the audio stems at import (item pitch; tempo unchanged). **Not recommended:** your virtual instruments then have to be retuned one by one to match. Retuning the finished song is simpler; see [section 6](#retune-the-finished-song-to-432-hz). |
+| `--tuning 432` | Also write `RETUNE_TO_432.lua`, which retunes your finished mix to A4 = 432 Hz and renders it. The pitch shift is calculated from the stems' measured tuning. The stems themselves are imported at their normal tuning. See [section 6](#retune-the-finished-song-to-432-hz). |
 | `--instruments FILE` | Instrument plugin list to use (default: `instruments.json` next to the script) |
 | `--min-part-notes N` | Skip MIDI parts with fewer notes (default 8; tiny parts are usually transcription noise) |
 | `--path-style auto/windows/posix` | How file paths are written for REAPER (default `auto`, see below) |
@@ -110,6 +130,7 @@ _reconstruction_studio\
     production_report.md    the readable report: instrument suggestions, chord chart, MIDI parts, matching
     audio_inventory.csv     one row per stem
     REAPER_IMPORT.lua       builds the REAPER project
+    RETUNE_TO_432.lua       retunes and renders the finished mix (only with --tuning 432)
     midi_parts\            cleaned MIDI, one file per instrument part
 ```
 
@@ -120,7 +141,7 @@ Open `production_report.md` to inspect the analysis.
 If you run the tool inside WSL while REAPER runs on Windows, keep the song on a Windows drive and use the `/mnt/...` path:
 
 ```bash
-python3 suno_reaper_studio.py /mnt/f/music/7_bells
+python3 suno_reaper_studio.py /mnt/f/music/7_bells --tuning 432
 ```
 
 Paths in `REAPER_IMPORT.lua` are converted to Windows form (`F:\music\...`) automatically.
@@ -143,12 +164,13 @@ What you get:
 - **MIDI tracks start muted**, so the song first plays exactly as Suno made it. MIDI input and monitoring are switched on for them, so you can also play the instrument from a keyboard.
 - **Chord markers** along the timeline (from the report's chord chart), with the project tempo and time signature already set, so the grid follows the song.
 - A full-mix reference, if your folder had one, muted at the top.
+- **Render settings filled in** (`File` > `Render...`): master mix, entire project with a 1-second tail, 48 kHz stereo WAV, 24-bit. The file name is `<song>_440.wav` (e.g. `7_bells_440.wav`), saved in the output folder.
 
 The script refuses to run in a project that already has tracks, and places every file at 0:00 whatever the edit cursor position.
 
-### If you ran the tool with `--tuning 432`
+### If your stems were imported retuned (projects made before this update)
 
-The Suno stems were imported shifted down to 432 Hz, but your virtual instruments are still at 440 Hz, so they will sound out of tune against the stems. Put the stems back to normal tuning and retune the finished song instead ([section 6](#retune-the-finished-song-to-432-hz)):
+An earlier version of `--tuning 432` shifted the Suno stems at import, which leaves your virtual instruments (still at 440 Hz) out of tune with them. You can tell because the stems' **Pitch adjust** shows a value such as −0.3047. Put the stems back to normal tuning and retune the finished song instead ([section 6](#retune-the-finished-song-to-432-hz)):
 
 1. Click in the track area and press **Ctrl+A** to select all items.
 2. Press **F2** to open **Media Item Properties** (the title shows how many items are selected).
@@ -196,19 +218,19 @@ Tips by instrument:
 
 ### Render settings
 
-Open `File` > `Render...` and use:
+`REAPER_IMPORT.lua` fills these in for you, so normally you just open `File` > `Render...`, check them, and click **Render 1 file**. For reference, or if you change them:
 
 | Setting | Value |
 |---|---|
 | Source | **Master mix** |
 | Bounds (dropdown next to Source) | **Entire project** |
-| Tail | Tick it (1000 ms) if you added reverb or delay, so the last echo isn't cut off |
-| Directory | Your output folder, e.g. `F:\reconstruction_studio\7_bells` |
-| File name | A clear name, e.g. **`7_bells_440`** (the default `$project` would overwrite the same file on every render) |
+| Tail | On, 1000 ms, so reverb or delay at the end isn't cut off |
+| Directory | The song's output folder (`_reconstruction_studio`), filled in automatically |
+| File name | **`7_bells_440`** (`<song>_440`), filled in automatically. Keep this name if you'll use the retune script, which looks for it. |
 | Sample rate | **48000** Hz (Suno's stems are 48 kHz) |
 | Channels | **Stereo** |
-| Render speed (dropdown on the right) | **Offline render, full speed** |
-| Resample mode | **Sinc Interpolation: 192pt** |
+| Render speed (dropdown on the right) | **Offline render, full speed** (REAPER's default; not set by the script) |
+| Resample mode | **Sinc Interpolation: 192pt** (not set by the script; choose it once) |
 | Format | **WAV**, WAV bit depth **24 bit PCM** |
 | Dither | Off (not needed at 24-bit) |
 
@@ -217,6 +239,15 @@ Leave the other options at their defaults. Click **Dry run (no output)** first i
 ### Retune the finished song to 432 Hz
 
 Build and mix the song at normal tuning, then shift the finished render once. Everything moves together, so no instrument needs retuning, and the audio is only pitch-shifted once.
+
+**Automatic (recommended):** run the tool with `--tuning 432`. Once `7_bells_440.wav` is rendered:
+
+1. In REAPER, open `Actions` > `Show action list` > `New action` > `Load ReaScript...` and run **`RETUNE_TO_432.lua`** from the output folder.
+2. It opens a new project tab if needed, finds `7_bells_440.wav` and asks you to confirm. Choose **No** to pick a different file.
+3. It sets **Pitch adjust** to the computed value (−0.3047 for stems measured at 439.67 Hz). It also picks the newest **élastique Pro** pitch shift mode your REAPER has and fills in the render settings.
+4. Choose **Yes** to render `7_bells_432.wav` straight away, or **No** to open the Render window and check the settings first.
+
+**By hand**, if you prefer:
 
 1. Render the finished song as above, e.g. `7_bells_440.wav`.
 2. Create a new project (`File` > `New project`) and drag the WAV into it.
@@ -252,7 +283,7 @@ A name in `instruments.json` doesn't match REAPER's FX browser exactly. The trac
 Make sure you answered No to importing the MIDI tempo map, so the project stays at the tempo the script set. If the report warns that the tempo really changes during the song, the audio and MIDI still line up, but the bar grid will drift slightly.
 
 **Rebuilt instruments sound out of tune against the stems**  
-The stems were probably imported with `--tuning 432`. Set their pitch back to 0 (see [If you ran the tool with `--tuning 432`](#if-you-ran-the-tool-with---tuning-432)) and retune the finished song instead.
+The stems were probably imported with an earlier version of `--tuning 432`. Set their pitch back to 0 (see [If your stems were imported retuned](#if-your-stems-were-imported-retuned-projects-made-before-this-update)) and retune the finished song instead.
 
 ## 8. Provenance
 

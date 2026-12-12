@@ -22,6 +22,8 @@ manifest.json
 production_report.md
 audio_inventory.csv
 REAPER_IMPORT.lua
+RETUNE_TO_*.lua
+midi_parts/
 
 # OS / editor
 .DS_Store

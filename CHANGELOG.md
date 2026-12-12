@@ -12,7 +12,10 @@
 - Instrument suggestions per stem.
 - REAPER template: folders per stem, virtual instruments from `instruments.json`, MIDI input,
   colors, tempo, sample rate and chord markers.
-- `--tuning` option to retune audio stems (e.g. A4 = 432 Hz).
+- `--tuning 432` writes RETUNE_TO_432.lua: retunes the finished mix by the measured amount,
+  selects élastique Pro and renders it. Stems are no longer retuned at import.
+- REAPER_IMPORT.lua fills in the render settings (<song>_440.wav, 48 kHz, 24-bit WAV, stereo, tail).
+- Fixed: files from an earlier run's output folder were picked up as Suno exports.
 
 ## 1.0
 - WAV/MIDI inventory and basic audio analysis.
