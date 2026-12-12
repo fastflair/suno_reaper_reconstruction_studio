@@ -145,3 +145,13 @@ Place the REAPER edit cursor at 0:00 before running the script. This starter doe
 ## 8. Provenance
 
 Keep untouched copies of the Suno exports and retain your Suno project details, prompts, lyrics, melody references and editing history. This workflow is for production quality and creative reconstruction, not for disguising AI-generated material or evading distributor classification rules.
+
+## Support this project
+
+This tool is free to use. If it saves you time, voluntary tips are appreciated:
+
+**XRP:** `rhszv2Ghe8NbqPDmmdJvJ4Cq2E3hjfYnYh`
+
+## License
+
+MIT © 2026 Larry Bowden. See [LICENSE](LICENSE).
