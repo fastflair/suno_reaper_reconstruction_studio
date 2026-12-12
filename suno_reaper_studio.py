@@ -1012,12 +1012,19 @@ def gain_staging(audio):
             "target_lufs": MIX_TARGET_LUFS}
 
 
-def cleanup_plan(a, midi_item):
-    """Settings for the cleanup effect on one stem, from the analysis; None if nothing to do."""
+# Sharpen settings per instrument: (transient punch %, exciter %, exciter frequency Hz).
+SHARPEN = {"drums": (35, 15, 6000), "bass": (15, 0, 3000), "guitar": (25, 20, 3500), "keys": (20, 15, 4000),
+           "strings": (10, 15, 5000), "brass": (20, 15, 4000), "woodwinds": (10, 10, 5000), "vocals": (0, 20, 5000),
+           "other": (15, 10, 4000)}
+
+
+def cleanup_plan(a, midi_item, sharpen=True):
+    """Settings for the cleanup/sharpen effect on one stem, from the analysis; None if nothing to do."""
     cat = a["category"]
     if cat == "mix" or a["integrated_lufs"] is None or a["integrated_lufs"] < -50:
         return None
-    plan = {"highpass_hz": 0, "mono_below_hz": 0, "width_percent": 100}
+    plan = {"highpass_hz": 0, "mono_below_hz": 0, "width_percent": 100,
+            "punch_percent": 0, "exciter_percent": 0, "exciter_hz": 4000}
     reasons = []
     if cat in HIGHPASS_DEFAULTS:
         hp = HIGHPASS_DEFAULTS[cat]
@@ -1039,10 +1046,56 @@ def cleanup_plan(a, midi_item):
     if cat not in ("bass", "fx") and corr is not None and corr < 0.2:
         plan["width_percent"] = 70
         reasons.append(f"stereo width 70% (correlation {corr}: phasey)")
+    if sharpen and cat in SHARPEN:
+        punch, exc, exc_hz = SHARPEN[cat]
+        cutoff = a.get("hf_cutoff_hz")
+        if cutoff and exc:
+            # Highs are missing above a hard cutoff: start the exciter lower and use a bit more.
+            exc_hz = int(min(exc_hz, cutoff * 0.5))
+            exc = min(exc + 10, 40)
+        plan.update({"punch_percent": punch, "exciter_percent": exc, "exciter_hz": exc_hz})
+        parts = []
+        if punch:
+            parts.append(f"transient punch {punch}%")
+        if exc:
+            parts.append(f"exciter {exc}% from {exc_hz / 1000:g} kHz" + (" (restores highs above the cutoff)"
+                                                                         if cutoff else ""))
+        if parts:
+            reasons.append("sharpen: " + ", ".join(parts))
     if not reasons:
         return None
     plan["reasons"] = reasons
     return plan
+
+
+def is_lead_vocal(a):
+    return a["category"] == "vocals" and not re.search(r"backing|harmon|choir|bgv|double", a["file"], re.I)
+
+
+def key_parts(key):
+    """'G minor' -> ('G', 'minor')."""
+    if not key or " " not in key:
+        return None
+    root, mode = key.split(" ", 1)
+    return root, mode
+
+
+def thunder_part(drum_parts, tonic_pc, song_end):
+    """An 808-style part: one note on the song's tonic for every kick drum hit."""
+    kicks = [(st, v) for p in drum_parts for st, pitch, v in zip(p["start"], p["pitch"], p["velocity"])
+             if int(pitch) in (35, 36)]
+    if len(kicks) < 4:
+        return None
+    kicks.sort()
+    starts = np.array([k[0] for k in kicks])
+    keep = np.concatenate(([True], np.diff(starts) > 0.03))  # merge doubled kicks
+    starts = starts[keep]
+    vel = np.array([k[1] for k in kicks])[keep]
+    ends = np.minimum(np.append(starts[1:], song_end), starts + 0.9)
+    return {"name": "808 on kick", "program": None, "role": "bass", "is_drums": False,
+            "start": starts, "end": np.maximum(ends - 0.01, starts + 0.05),
+            "pitch": np.full(starts.size, 24 + tonic_pc), "velocity": vel.astype(int),
+            "ticks": np.zeros(starts.size)}
 
 
 CATEGORY_TIPS = {
@@ -1133,8 +1186,11 @@ __MARKERS__
 local RENDER = __RENDER__
 local RETUNE = __RETUNE__
 local AUTO = __AUTO__
+local KEY_TEXT = __KEY_TEXT__
 local CLEANUP_JSFX = [==[
 __JSFX__]==]
+local SUB_JSFX = [==[
+__SUB_JSFX__]==]
 
 local function log(s) reaper.ShowConsoleMsg(s .. "\n") end
 __RENDER_FUNCTION__
@@ -1171,8 +1227,12 @@ if PROJECT.bpm then
 end
 
 local inserted, files, no_instrument = 0, 0, {}
-local cleanup_ready = AUTO and AUTO.cleanup and install_cleanup_fx()
-local cleaned, cleanup_failed, gain_set = 0, 0, 0
+local cleanup_ready = AUTO and AUTO.cleanup and install_jsfx("stem_cleanup.jsfx", CLEANUP_JSFX)
+local needs_sub = false
+for _, t in ipairs(TRACKS) do if t.synth then needs_sub = true end end
+local sub_ready = needs_sub and install_jsfx("sub_bass.jsfx", SUB_JSFX)
+local cleaned, cleanup_failed, gain_set, tuned, synths = 0, 0, 0, 0, 0
+local tune_manual, jsfx_failed = {}, {}
 for _, t in ipairs(TRACKS) do
   local index = reaper.CountTracks(0)
   reaper.InsertTrackAtIndex(index, true)
@@ -1216,27 +1276,44 @@ for _, t in ipairs(TRACKS) do
   end
 end
 
--- Cleanup effect on the stems that need it (separate pass, after all files are in).
-if cleanup_ready then
-  for i = 0, reaper.CountTracks(0) - 1 do
-    local track = reaper.GetTrack(0, i)
-    local t = TRACKS[i + 1]
-    if t and t.cleanup then
-      local fx = add_cleanup_fx(track)
-      if fx >= 0 then
-        reaper.TrackFX_SetParam(track, fx, 0, t.cleanup.highpass_hz)
-        reaper.TrackFX_SetParam(track, fx, 1, t.cleanup.mono_below_hz)
-        reaper.TrackFX_SetParam(track, fx, 2, t.cleanup.width_percent)
-        cleaned = cleaned + 1
-      else
-        cleanup_failed = cleanup_failed + 1
+-- Effects pass, after all files are in: pitch correction, cleanup/sharpen, sub-bass synths.
+for i = 0, reaper.CountTracks(0) - 1 do
+  local track = reaper.GetTrack(0, i)
+  local t = TRACKS[i + 1]
+  if t and t.pitch_correct then
+    local added, set = add_pitch_correction(track, t.pitch_correct)
+    if added then tuned = tuned + 1 end
+    if added and not set then tune_manual[#tune_manual + 1] = t.name end
+  end
+  if t and t.cleanup and cleanup_ready then
+    local fx = add_jsfx(track, "stem_cleanup.jsfx", "Suno Studio Stem Cleanup")
+    if fx >= 0 then
+      for p, v in ipairs({ t.cleanup.highpass_hz, t.cleanup.mono_below_hz, t.cleanup.width_percent,
+                           t.cleanup.punch_percent, t.cleanup.exciter_percent, t.cleanup.exciter_hz }) do
+        reaper.TrackFX_SetParam(track, fx, p - 1, v)
       end
+      cleaned = cleaned + 1
+    else
+      jsfx_failed[#jsfx_failed + 1] = t.name
     end
   end
-  if cleanup_failed > 0 then
-    log("The cleanup effect could not be loaded on " .. cleanup_failed .. " track(s). In the FX browser, " ..
-      "press F5 to rescan, then add 'JS: Suno Studio Stem Cleanup' by hand (see production_report.md for settings).")
+  if t and t.synth and sub_ready then
+    local fx = add_jsfx(track, "sub_bass.jsfx", "Suno Studio Sub Bass")
+    if fx >= 0 then
+      for p, v in ipairs(t.synth) do reaper.TrackFX_SetParam(track, fx, p - 1, v) end
+      synths = synths + 1
+    else
+      jsfx_failed[#jsfx_failed + 1] = t.name
+    end
   end
+end
+if #jsfx_failed > 0 then
+  log("A Suno Studio effect could not be loaded on: " .. table.concat(jsfx_failed, ", ") .. ". In the FX browser, " ..
+    "press F5 to rescan, then add it by hand (settings are in production_report.md).")
+end
+if #tune_manual > 0 then
+  log("ReaTune was added but its key/scale could not be set by script on: " .. table.concat(tune_manual, ", ") ..
+    ". Open ReaTune, Correction tab: enable automatic correction and choose key " .. KEY_TEXT .. ".")
 end
 local master_chain = AUTO and AUTO.master and setup_master(AUTO.master) or {}
 
@@ -1265,12 +1342,19 @@ if PROJECT.has_mix then notes = notes .. "\nThe full-mix reference track is mute
 if AUTO then
   notes = notes .. "\n\nAutomatic adjustments:"
   if gain_set > 0 then notes = notes .. "\n- Stem gain: " .. AUTO.gain_staging.gain_db .. " dB on every stem (balance unchanged)" end
-  if cleaned > 0 then notes = notes .. "\n- Cleanup effect on " .. cleaned .. " stem(s)" end
+  if cleaned > 0 then notes = notes .. "\n- Cleanup and sharpen effect on " .. cleaned .. " stem(s)" end
+  if tuned > 0 then
+    notes = notes .. "\n- ReaTune pitch correction (" .. KEY_TEXT .. ") on " .. tuned .. " stem(s)"
+    if #tune_manual > 0 then notes = notes .. ": set its key by hand (see console)" end
+  end
   if #master_chain > 0 then notes = notes .. "\n- Master: " .. table.concat(master_chain, ", ") end
   if AUTO.render_loudness then
     notes = notes .. "\n- Render normalized to " .. AUTO.render_loudness.lufs .. " LUFS, true peak " ..
       AUTO.render_loudness.true_peak_db .. " dB"
   end
+end
+if synths > 0 then
+  notes = notes .. "\n\nLOW END BOOST folder: " .. synths .. " sub-bass track(s), muted. Unmute for a heavier low end."
 end
 notes = notes .. "\n\nRender settings are filled in: " .. RENDER.pattern .. ".wav in " .. RENDER.directory .. "."
 if RETUNE then
@@ -1283,12 +1367,16 @@ reaper.ShowMessageBox(notes, TITLE, 0)
 JSFX_STEM_CLEANUP = r"""desc:Suno Studio Stem Cleanup
 //tags: filter utility stereo
 //author: Suno-to-REAPER Reconstruction Studio
-// High-pass filter (24 dB/octave), mono below a frequency, and stereo width.
+// High-pass filter (24 dB/octave), mono below a frequency, stereo width,
+// transient punch (sharper attacks) and an exciter (adds high harmonics: brightness/air).
 // Installed and set up by REAPER_IMPORT.lua; adjust the sliders freely.
 
 slider1:0<0,400,1>High-pass frequency (Hz, 0 = off)
 slider2:0<0,300,1>Mono below (Hz, 0 = off)
 slider3:100<0,150,1>Stereo width (%)
+slider4:0<0,100,1>Transient punch (%)
+slider5:0<0,100,1>Exciter amount (%)
+slider6:4000<1000,12000,10>Exciter frequency (Hz)
 
 in_pin:left input
 in_pin:right input
@@ -1299,6 +1387,16 @@ out_pin:right output
 l1x1 = l1x2 = l1y1 = l1y2 = l2x1 = l2x2 = l2y1 = l2y2 = 0;
 r1x1 = r1x2 = r1y1 = r1y2 = r2x1 = r2x2 = r2y1 = r2y2 = 0;
 sx1 = sx2 = sy1 = sy2 = tx1 = tx2 = ty1 = ty2 = 0;
+el1x1 = el1x2 = el1y1 = el1y2 = el2x1 = el2x2 = el2y1 = el2y2 = 0;
+er1x1 = er1x2 = er1y1 = er1y2 = er2x1 = er2x2 = er2y1 = er2y2 = 0;
+env_fast = env_slow = 0;
+punch_gain = 1;
+// Envelope followers: fast (1 ms attack, 30 ms release) and slow (30 ms / 250 ms).
+fa = exp(-1 / (0.001 * srate));
+fr = exp(-1 / (0.030 * srate));
+sa = exp(-1 / (0.030 * srate));
+sr = exp(-1 / (0.250 * srate));
+gsm = exp(-1 / (0.001 * srate));
 
 @slider
 // RBJ high-pass biquad, Q = 0.7071; two in series give 24 dB/octave.
@@ -1329,6 +1427,20 @@ mono_on ? (
   ma2 = (1 - al1) / b01;
 );
 width = slider3 / 100;
+punch = slider4 / 100;
+exc = slider5 / 100;
+// Exciter band: the same RBJ high-pass (one stage) before and after the saturator.
+exc > 0 ? (
+  w2 = 2 * $pi * min(slider6, srate * 0.45) / srate;
+  cw2 = cos(w2);
+  al2 = sin(w2) / (2 * 0.70710678);
+  b02 = 1 + al2;
+  xb0 = (1 + cw2) / 2 / b02;
+  xb1 = -(1 + cw2) / b02;
+  xb2 = xb0;
+  xa1 = -2 * cw2 / b02;
+  xa2 = (1 - al2) / b02;
+);
 
 @sample
 l = spl0;
@@ -1352,35 +1464,141 @@ mono_on ? (
   tx2 = tx1; tx1 = s; ty2 = ty1; ty1 = y; s = y;
 );
 s *= width;
-spl0 = m + s;
-spl1 = m - s;
+l = m + s;
+r = m - s;
+// Transient punch: boost by how far the fast envelope rises above the slow one (attacks only).
+punch > 0 ? (
+  x = max(abs(l), abs(r));
+  env_fast = x > env_fast ? fa * env_fast + (1 - fa) * x : fr * env_fast + (1 - fr) * x;
+  env_slow = x > env_slow ? sa * env_slow + (1 - sa) * x : sr * env_slow + (1 - sr) * x;
+  rise = (env_fast > env_slow && env_slow > 0.00001) ? 20 * log10(env_fast / env_slow) : 0;
+  target = pow(10, min(rise * punch * 1.5, 6) / 20);
+  punch_gain = gsm * punch_gain + (1 - gsm) * target;
+  l *= punch_gain;
+  r *= punch_gain;
+);
+// Exciter: saturate the high band to create new harmonics, keep only the highs, mix in.
+exc > 0 ? (
+  y = xb0 * l + xb1 * el1x1 + xb2 * el1x2 - xa1 * el1y1 - xa2 * el1y2;
+  el1x2 = el1x1; el1x1 = l; el1y2 = el1y1; el1y1 = y;
+  y = y * 4 / (1 + abs(y * 4));
+  z = xb0 * y + xb1 * el2x1 + xb2 * el2x2 - xa1 * el2y1 - xa2 * el2y2;
+  el2x2 = el2x1; el2x1 = y; el2y2 = el2y1; el2y1 = z;
+  l += exc * 0.5 * z;
+  y = xb0 * r + xb1 * er1x1 + xb2 * er1x2 - xa1 * er1y1 - xa2 * er1y2;
+  er1x2 = er1x1; er1x1 = r; er1y2 = er1y1; er1y1 = y;
+  y = y * 4 / (1 + abs(y * 4));
+  z = xb0 * y + xb1 * er2x1 + xb2 * er2x2 - xa1 * er2y1 - xa2 * er2y2;
+  er2x2 = er2x1; er2x1 = y; er2y2 = er2y1; er2y1 = z;
+  r += exc * 0.5 * z;
+);
+spl0 = l;
+spl1 = r;
+"""
+
+JSFX_SUB_BASS = r"""desc:Suno Studio Sub Bass
+//tags: instrument synthesizer bass
+//author: Suno-to-REAPER Reconstruction Studio
+// Monophonic sine sub-bass for MIDI. Notes are folded into a deep octave, with optional
+// drive (harmonics so the sub is heard on small speakers) and a pitch drop for 808-style booms.
+
+slider1:-6<-30,6,0.1>Level (dB)
+slider2:30<0,100,1>Drive (%)
+slider3:800<20,4000,1>Decay (ms)
+slider4:100<0,100,1>Sustain (%)
+slider5:120<5,2000,1>Release (ms)
+slider6:0<0,24,0.1>Pitch drop (semitones)
+slider7:60<5,500,1>Pitch drop time (ms)
+slider8:32<0,80,1>Fold notes into octave from (Hz, 0 = play as written)
+
+in_pin:none
+out_pin:left output
+out_pin:right output
+
+@init
+ev = 0;          // MIDI event buffer: offset, status, data1, data2
+nev = 0;
+note = -1;
+env = 0;
+stage = 0;       // 0 idle, 1 attack, 2 decay/sustain, 3 release
+phase = 0;
+t = 0;
+vel = 0;
+attack_step = 1 / (0.003 * srate);
+
+@slider
+level = pow(10, slider1 / 20);
+drive = slider2 / 100;
+decay_c = exp(-1 / (slider3 / 1000 * srate));
+sustain = slider4 / 100;
+release_c = exp(-1 / (slider5 / 1000 * srate));
+drop = slider6;
+drop_t = slider7 / 1000;
+fold = slider8;
+
+@block
+nev = 0;
+while (midirecv(ofs, m1, m2, m3)) (
+  ev[nev * 4] = ofs;
+  ev[nev * 4 + 1] = m1;
+  ev[nev * 4 + 2] = m2;
+  ev[nev * 4 + 3] = m3;
+  nev += 1;
+  midisend(ofs, m1, m2, m3);
+);
+ei = 0;
+pos = 0;
+
+@sample
+while (ei < nev && ev[ei * 4] <= pos) (
+  st = ev[ei * 4 + 1] & 0xF0;
+  n = ev[ei * 4 + 2];
+  v = ev[ei * 4 + 3];
+  st == 0x90 && v > 0 ? (
+    note = n;
+    vel = v / 127;
+    freq = 440 * pow(2, (n - 69) / 12);
+    fold > 0 ? (
+      while (freq >= 2 * fold) ( freq *= 0.5; );
+      while (freq < fold) ( freq *= 2; );
+    );
+    stage = 1;
+    t = 0;
+  ) : ((st == 0x80 || (st == 0x90 && v == 0)) && n == note ? (
+    stage = 3;
+    note = -1;
+  ));
+  ei += 1;
+);
+pos += 1;
+
+stage == 1 ? (
+  env += attack_step;
+  env >= 1 ? ( env = 1; stage = 2; );
+) : stage == 2 ? (
+  env = sustain + (env - sustain) * decay_c;
+) : stage == 3 ? (
+  env *= release_c;
+  env < 0.0001 ? ( env = 0; stage = 0; );
+);
+
+stage > 0 ? (
+  f = freq * pow(2, drop * exp(-t / drop_t) / 12);
+  phase += 2 * $pi * f / srate;
+  phase > 2 * $pi ? phase -= 2 * $pi;
+  t += 1 / srate;
+  y = sin(phase) * env * vel;
+  y = (1 - drive) * y + drive * (y * 3 / (1 + abs(y * 3)));
+  y *= level;
+) : (
+  y = 0;
+);
+spl0 = y;
+spl1 = y;
 """
 
 LUA_AUTO_FUNCTIONS = r"""
 -- Automatic adjustments --------------------------------------------------------
-
--- Write the cleanup effect (a JSFX) into REAPER's Effects folder so tracks can load it.
-local function install_cleanup_fx()
-  local dir = reaper.GetResourcePath() .. "/Effects/Suno Studio"
-  reaper.RecursiveCreateDirectory(dir, 0)
-  local f = io.open(dir .. "/stem_cleanup.jsfx", "w")
-  if not f then
-    log("Could not write the cleanup effect to " .. dir)
-    return false
-  end
-  f:write(CLEANUP_JSFX)
-  f:close()
-  return true
-end
-
-local function add_cleanup_fx(track)
-  for _, name in ipairs({ "JS:Suno Studio/stem_cleanup.jsfx", "JS:Suno Studio/stem_cleanup",
-                          "JS: Suno Studio Stem Cleanup" }) do
-    local fx = reaper.TrackFX_AddByName(track, name, false, -1)
-    if fx >= 0 then return fx end
-  end
-  return -1
-end
 
 local function find_param(track, fx, word)
   for p = 0, reaper.TrackFX_GetNumParams(track, fx) - 1 do
@@ -1450,6 +1668,55 @@ local function setup_master(cfg)
   end
   return done
 end
+
+-- Install one of this tool's JSFX effects into REAPER's Effects folder.
+local function install_jsfx(filename, content)
+  local dir = reaper.GetResourcePath() .. "/Effects/Suno Studio"
+  reaper.RecursiveCreateDirectory(dir, 0)
+  local f = io.open(dir .. "/" .. filename, "w")
+  if not f then
+    log("Could not write " .. filename .. " to " .. dir)
+    return false
+  end
+  f:write(content)
+  f:close()
+  return true
+end
+
+local function add_jsfx(track, filename, desc)
+  local base = filename:gsub("%.jsfx$", "")
+  for _, name in ipairs({ "JS:Suno Studio/" .. filename, "JS:Suno Studio/" .. base, "JS: " .. desc }) do
+    local fx = reaper.TrackFX_AddByName(track, name, false, -1)
+    if fx >= 0 then return fx end
+  end
+  return -1
+end
+
+-- Set a control whose displayed value is text (e.g. a key "G" or a scale "Minor").
+local function set_text(track, fx, word, wanted)
+  local p = find_param(track, fx, word)
+  if not p then return false end
+  wanted = wanted:lower()
+  for i = 0, 400 do
+    local v = i / 400
+    reaper.TrackFX_SetParamNormalized(track, fx, p, v)
+    local _, s = reaper.TrackFX_GetFormattedParamValue(track, fx, p, "")
+    s = s:lower():gsub("^%s+", ""):gsub("%s+$", "")
+    if s == wanted or s:sub(1, #wanted + 1) == wanted .. " " then return true end
+  end
+  return false
+end
+
+-- ReaTune automatic pitch correction to the song's key. Returns true if key and scale were set.
+local function add_pitch_correction(track, pc)
+  local fx = reaper.TrackFX_AddByName(track, "ReaTune", false, -1)
+  if fx < 0 then return false, false end
+  local key_ok = set_text(track, fx, "key", pc.key)
+  local scale_ok = set_text(track, fx, "scale", pc.scale)
+  set_text(track, fx, "correct", "on")
+  set_shown(track, fx, "attack", pc.attack_ms)
+  return true, key_ok and scale_ok
+end
 """
 
 
@@ -1481,7 +1748,7 @@ end
 
 
 def make_lua(manifest, destination):
-    keys = ("name", "path", "kind", "depth", "mute", "color", "fx", "gain_db", "cleanup")
+    keys = ("name", "path", "kind", "depth", "mute", "color", "fx", "gain_db", "cleanup", "pitch_correct", "synth")
     tracks = ",\n".join("  " + lua_value({k: t[k] for k in keys if t.get(k) is not None})
                         for t in manifest["reaper_tracks"])
     markers = ",\n".join(f"  {{ {m['time']!r}, {lua_value(m['name'])} }}" for m in manifest["chord_markers"])
@@ -1493,7 +1760,8 @@ def make_lua(manifest, destination):
            .replace("__RENDER_FUNCTION__", LUA_RENDER_FUNCTION)
            .replace("__AUTO_FUNCTIONS__", LUA_AUTO_FUNCTIONS)
            .replace("__AUTO__", lua_value(manifest["auto"]))
-           .replace("__JSFX__", JSFX_STEM_CLEANUP))
+           .replace("__KEY_TEXT__", lua_value(manifest["summary"].get("key") or "unknown"))
+           .replace("__JSFX__", JSFX_STEM_CLEANUP).replace("__SUB_JSFX__", JSFX_SUB_BASS))
     destination.write_text(lua, encoding="utf-8")
 
 
@@ -1611,7 +1879,12 @@ def make_retune_lua(cfg, destination):
     destination.write_text(lua, encoding="utf-8")
 
 
-def plan_tracks(audio, midi, instruments):
+# Sub-bass synth settings: level dB, drive %, decay ms, sustain %, release ms, pitch drop st, drop ms, fold Hz.
+SUB_LAYER_SYNTH = [-6.0, 30, 800, 100, 120, 0, 60, 32]
+BOOM_808_SYNTH = [-6.0, 45, 900, 0, 200, 12, 45, 32]
+
+
+def plan_tracks(audio, midi, instruments, low_end=()):
     """REAPER layout: full mix first (muted), then a folder per stem with the stem audio and
     one track per MIDI part. MIDI files without a confident match get their own folder."""
     by_wav, unmatched = {}, []
@@ -1636,7 +1909,7 @@ def plan_tracks(audio, midi, instruments):
         color = list(CATEGORY_COLORS[cat])
         stem = {"name": f"{label(a['file'])} (Suno {'mix' if cat == 'mix' else 'stem'})", "path": a["reaper_path"],
                 "kind": "audio", "depth": 0, "mute": cat == "mix", "color": color,
-                "gain_db": a.get("auto_gain_db"),
+                "gain_db": a.get("auto_gain_db"), "pitch_correct": a.get("pitch_correct"),
                 "cleanup": {k: v for k, v in a["cleanup"].items() if k != "reasons"} if a.get("cleanup") else None}
         children = [row for m in by_wav.get(a["file"], []) for row in part_tracks(m, cat)]
         if children:
@@ -1646,6 +1919,13 @@ def plan_tracks(audio, midi, instruments):
             plan[-1]["depth"] = -1
         else:
             plan.append(stem)
+    if low_end:
+        color = list(CATEGORY_COLORS["bass"])
+        plan.append({"name": "LOW END BOOST", "kind": "folder", "depth": 1, "mute": False, "color": color})
+        for le in low_end:
+            plan.append({"name": le["name"], "path": le["reaper_path"], "kind": "midi", "depth": 0, "mute": True,
+                         "color": color, "synth": SUB_LAYER_SYNTH if le["kind"] == "sub" else BOOM_808_SYNTH})
+        plan[-1]["depth"] = -1
     for m in unmatched:
         cat = m["category"]
         children = part_tracks(m, cat)
@@ -1800,9 +2080,16 @@ def build_report(m):
             for a in mixes:
                 lines.append(f"- **Full-mix reference:** {a['auto_gain_db']:+g} dB, loudness-matched to the stems "
                              "for fair comparison.")
+        tuned = [a for a in m["audio"] if a.get("pitch_correct")]
+        if tuned:
+            pc = tuned[0]["pitch_correct"]
+            lines.append(f"- **Pitch correction (ReaTune)** to {pc['key']} {pc['scale']} (detected key) on: "
+                         + ", ".join(f"`{label(a['file'])}`" for a in tuned) + ". If REAPER's console says the key "
+                         "could not be set, open ReaTune's Correction tab, enable automatic correction and choose "
+                         f"key {pc['key']}, scale {pc['scale']}. Bypass it if it sounds robotic.")
         cleaned = [a for a in m["audio"] if a.get("cleanup")]
         if cleaned:
-            lines.append("- **Cleanup effect** (`JS: Suno Studio Stem Cleanup`, last effect on the stem's track):")
+            lines.append("- **Cleanup and sharpen effect** (`JS: Suno Studio Stem Cleanup`, on the stem's track):")
             for a in cleaned:
                 lines.append(f"  - `{label(a['file'])}`: " + "; ".join(a["cleanup"]["reasons"]))
         mc = au["master"]
@@ -1812,6 +2099,21 @@ def build_report(m):
         rl = au["render_loudness"]
         lines += [f"- **Render loudness:** normalized to {rl['lufs']:g} LUFS integrated with a "
                   f"{rl['true_peak_db']:g} dB true-peak limit (`File` > `Render...` > Normalize/Limit).", ""]
+
+    if m.get("low_end"):
+        lines += ["## Low end boost", "",
+                  "A `LOW END BOOST` folder holds muted sub-bass tracks played by `JS: Suno Studio Sub Bass`, "
+                  "a simple sine synth with drive. Unmute one, play, and raise its volume until the low end feels "
+                  "right; check on headphones or a subwoofer.", ""]
+        for le in m["low_end"]:
+            if le["kind"] == "sub":
+                lines.append(f"- **{le['name']}:** a deep sine that follows the bass notes, folded into the "
+                             "32-64 Hz octave. Thickens a light bass line.")
+            else:
+                lines.append(f"- **{le['name']}:** a {le['notes']}-hit 808-style boom on every kick drum, tuned "
+                             "to the song's key, with a 12-semitone pitch drop for a thunder effect.")
+        lines += ["", "Synth controls: Level, Drive (more = audible on small speakers), Decay and Sustain "
+                  "(note length), Pitch drop (0 = none), Fold (the octave the notes are moved into).", ""]
 
     lines += ["## Warnings", ""]
     lines += [f"- {w}" for w in m["warnings"]] if m["warnings"] else ["- None."]
@@ -1846,7 +2148,8 @@ def safe_filename(name):
     return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip(" .") or "part"
 
 
-def prepare(source, output, path_style="auto", instruments_path=None, min_part_notes=8, tuning=None, auto=True):
+def prepare(source, output, path_style="auto", instruments_path=None, min_part_notes=8, tuning=None, auto=True,
+            sharpen=True, pitch_correct=True, low_end_layers=True):
     source, output = source.expanduser().resolve(), output.expanduser().resolve()
     if not source.is_dir():
         raise SystemExit(f"Source folder does not exist: {source}")
@@ -1985,14 +2288,24 @@ def prepare(source, output, path_style="auto", instruments_path=None, min_part_n
         np.add.at(hist, pt["pitch"] % 12, np.maximum(pt["end"] - pt["start"], 0.01))
     est, est_conf = estimate_key(hist, flats)
     sig_name = key_name(keysig) if keysig else None
+    audio_key = audio_key_conf = None
+    if not sig_name and not est:
+        chroma = sum((features[a["file"]]["chroma"] for a in audio if features.get(a["file"])
+                      and a["category"] not in ("drums", "fx", "mix")), np.zeros(12))
+        audio_key, audio_key_conf = estimate_key(chroma, flats)
     if sig_name:
         key_text = f"{sig_name} (MIDI key signature)"
         if est and est != sig_name:
             key_text += f"; the notes suggest {est} (confidence {est_conf})"
     elif est:
         key_text = f"{est} (estimated from the notes, confidence {est_conf})"
+    elif audio_key:
+        key_text = f"{audio_key} (estimated from the audio, confidence {audio_key_conf})"
     else:
         key_text = "unknown (needs pitched MIDI)"
+
+    song_key = sig_name or est or audio_key
+    key_pc = key_parts(song_key)
 
     # Cleaned per-instrument MIDI files.
     parts_dir = output / "midi_parts"
@@ -2014,6 +2327,33 @@ def prepare(source, output, path_style="auto", instruments_path=None, min_part_n
             role = pt["role"] or CATEGORY_ROLES.get(x["matched_category"] or x["category"], "default")
             x["part_files"].append({"name": pt["name"], "role": role, "notes": int(pt["pitch"].size),
                                     "file": str(path), "reaper_path": to_reaper_path(path, path_style)})
+    low_end = []
+    if low_end_layers and bpm and key_pc:
+        names = FLAT_NAMES if flats else NOTE_NAMES
+        tonic_pc = names.index(key_pc[0]) if key_pc[0] in names else NOTE_NAMES.index(key_pc[0][0])
+        bass_stem_files = {a["file"] for a in audio if a["category"] == "bass"}
+        drum_stem_files = {a["file"] for a in audio if a["category"] == "drums"}
+        for x in midi:
+            best = x["suggested_audio_matches"][0] if x.get("suggested_audio_matches") else None
+            if best and best["file"] in bass_stem_files and best["confidence"] != "low":
+                files = [pf for pf in x.get("part_files", []) if pf["role"] == "bass"]
+                if files:
+                    main = max(files, key=lambda pf: pf["notes"])
+                    low_end.append({"name": f"Sub layer (follows {label(x['file'])} MIDI)",
+                                    "reaper_path": main["reaper_path"], "kind": "sub"})
+                    break
+        drum_parts = []
+        for x in midi:
+            best = x["suggested_audio_matches"][0] if x.get("suggested_audio_matches") else None
+            if best and best["file"] in drum_stem_files and best["confidence"] != "low" \
+                    and "perc" not in x["file"].lower():
+                drum_parts += [pt for pt in midi_parts[x["file"]] if pt["is_drums"]]
+        boom = thunder_part(drum_parts, tonic_pc, song_end)
+        if boom:
+            path = parts_dir / "Low End - 808 on kick.mid"
+            write_part_midi(path, boom, bpm, (ts_num, ts_den), keysig, "Low End - 808 on kick")
+            low_end.append({"name": f"808 boom on kick ({key_pc[0]})", "reaper_path": to_reaper_path(path, path_style),
+                            "kind": "808", "notes": int(boom["start"].size)})
     if midi and not bpm:
         warnings.append("No MIDI tempo found, so cleaned MIDI parts were not written. The original MIDI "
                         "files can still be imported by hand.")
@@ -2025,7 +2365,12 @@ def prepare(source, output, path_style="auto", instruments_path=None, min_part_n
                           and x["suggested_audio_matches"][0]["file"] == a["file"]
                           and x["suggested_audio_matches"][0]["confidence"] in ("high", "medium")), None)
         a["instrument_advice"] = instrument_advice(a, by_file.get(best_midi["file"]) if best_midi else None)
-        a["cleanup"] = cleanup_plan(a, by_file.get(best_midi["file"]) if best_midi else None) if auto else None
+        a["cleanup"] = (cleanup_plan(a, by_file.get(best_midi["file"]) if best_midi else None, sharpen)
+                        if auto else None)
+        if auto and pitch_correct and key_pc and (a["category"] == "bass" or is_lead_vocal(a)) \
+                and (a["integrated_lufs"] or -99) > -50:
+            a["pitch_correct"] = {"key": key_pc[0], "scale": key_pc[1],
+                                  "attack_ms": 60.0 if a["category"] == "bass" else 40.0}
 
     staging = gain_staging(audio) if auto else None
     if staging:
@@ -2062,7 +2407,7 @@ def prepare(source, output, path_style="auto", instruments_path=None, min_part_n
         "summary": {"tuning_text": tuning_text, "measured_a4_hz": measured_a4, "target_a4_hz": target,
                     "pitch_shift_semitones": pitch_shift,
                     "retune_script": f"RETUNE_TO_{target:g}.lua" if tuning else None, "bpm_midi": bpm, "bpm_audio_estimate": audio_bpm, "tempo_text": tempo_text,
-                    "key_signature": sig_name, "key_estimate": est, "key_confidence": est_conf,
+                    "key": song_key, "key_signature": sig_name, "key_estimate": est or audio_key, "key_confidence": est_conf,
                     "key_text": key_text},
         "reaper_project": {"samplerate": samplerate, "bpm": bpm, "ts_num": ts_num if bpm else None,
                            "ts_den": ts_den if bpm else None, "has_mix": mix is not None},
@@ -2074,7 +2419,8 @@ def prepare(source, output, path_style="auto", instruments_path=None, min_part_n
         "audio": audio, "midi": midi, "chords": chords, "chord_markers": chord_changes(chords),
         "instruments": instruments, "warnings": warnings,
     }
-    manifest["reaper_tracks"] = plan_tracks(audio, midi, instruments)
+    manifest["low_end"] = low_end
+    manifest["reaper_tracks"] = plan_tracks(audio, midi, instruments, low_end)
 
     (output / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     (output / "production_report.md").write_text(build_report(manifest), encoding="utf-8")
@@ -2098,7 +2444,7 @@ def prepare(source, output, path_style="auto", instruments_path=None, min_part_n
     nparts = sum(len(x.get("part_files", [])) for x in midi)
     print(f"\nPrepared: {source}\nOutput:   {output}")
     print(f"WAV stems: {len(audio)} | MIDI files: {len(midi)} ({nparts} instrument parts) | "
-          f"Tempo: {f'{bpm:g} BPM' if bpm else 'unknown'} | Key: {sig_name or est or 'unknown'} | "
+          f"Tempo: {f'{bpm:g} BPM' if bpm else 'unknown'} | Key: {song_key or 'unknown'} | "
           f"Chord changes: {len(manifest['chord_markers'])}")
     if mix:
         print(f"Full mix: {fmt(mix['integrated_lufs'], ' LUFS')}, true peak {fmt(mix['true_peak_dbtp'], ' dBTP')}")
@@ -2121,6 +2467,12 @@ def main():
     ap.add_argument("--no-auto", action="store_true",
                     help="Skip the automatic adjustments (gain staging, cleanup effect, master chain, "
                          "render loudness)")
+    ap.add_argument("--no-sharpen", action="store_true",
+                    help="Leave out the sharpen settings (transient punch, exciter) in the cleanup effect")
+    ap.add_argument("--no-pitch-correct", action="store_true",
+                    help="Don't add ReaTune pitch correction to the bass and lead vocal stems")
+    ap.add_argument("--no-low-end", action="store_true",
+                    help="Don't add the LOW END BOOST tracks (sub layer and 808 on the kick)")
     ap.add_argument("--path-style", choices=["auto", "windows", "posix"], default="auto",
                     help="How file paths are written into REAPER_IMPORT.lua. 'auto' converts WSL paths "
                          "to Windows paths so REAPER on Windows can open them (default: auto)")
@@ -2131,7 +2483,8 @@ def main():
     src = Path(args.source)
     inst = Path(args.instruments) if args.instruments else Path(__file__).resolve().parent / "instruments.json"
     prepare(src, Path(args.output) if args.output else src / "_reconstruction_studio",
-            args.path_style, inst, args.min_part_notes, args.tuning, not args.no_auto)
+            args.path_style, inst, args.min_part_notes, args.tuning, not args.no_auto,
+            not args.no_sharpen, not args.no_pitch_correct, not args.no_low_end)
 
 
 if __name__ == "__main__":

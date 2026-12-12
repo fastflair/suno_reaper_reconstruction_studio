@@ -19,6 +19,11 @@
 - Automatic adjustments (skip with --no-auto): gain staging, a cleanup JSFX per stem (high-pass,
   mono bass, stereo width) set from the analysis, a starter master chain (ReaEQ, ReaComp,
   ReaLimit), and render normalization to -14 LUFS / -1 dBTP.
+- Sharpen (on by default): transient punch and an exciter in the cleanup effect, set per instrument.
+- ReaTune pitch correction on bass and lead vocal, set to the detected key (MIDI key signature,
+  note analysis, or audio chroma when there is no MIDI).
+- LOW END BOOST folder: a sub-bass layer following the bass MIDI and an 808 boom on every kick,
+  played by a new sub-bass JSFX synth.
 
 ## 1.0
 - WAV/MIDI inventory and basic audio analysis.
