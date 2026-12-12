@@ -24,6 +24,12 @@
   note analysis, or audio chroma when there is no MIDI).
 - LOW END BOOST folder: a sub-bass layer following the bass MIDI and an 808 boom on every kick,
   played by a new sub-bass JSFX synth.
+- ReaTune key/scale written directly into its saved state (its key isn't exposed to scripts).
+- Instrument presets: instruments.json > presets names a REAPER preset per role, loaded on import;
+  missing presets are listed in REAPER's console. Defaults for MT-PowerDrumKit, Splice INSTRUMENT
+  and Surge XT.
+- Layers switched on at starting levels: the drum kit under the Suno drums (-8 dB, only with a real
+  drum plugin and a high-confidence match) and the sub layer (-12 dB). --no-blend keeps them muted.
 
 ## 1.0
 - WAV/MIDI inventory and basic audio analysis.

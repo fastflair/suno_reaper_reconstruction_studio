@@ -1162,6 +1162,8 @@ def load_instruments(path):
         try:
             user = json.loads(path.read_text(encoding="utf-8"))
             config.update({k: v for k, v in user.items() if isinstance(v, list)})
+            if isinstance(user.get("presets"), dict):
+                config["presets"] = {k: v for k, v in user["presets"].items() if isinstance(v, str) and v}
         except (OSError, ValueError) as e:
             print(f"Warning: could not read {path}: {e}; using built-in instruments", file=sys.stderr)
     return config
@@ -1173,6 +1175,12 @@ def instrument_candidates(role, config):
     if fallback not in names:
         names.append(fallback)
     return list(dict.fromkeys(names))
+
+
+def instrument_preset(role, config):
+    """The REAPER preset name to load for a part's role, if instruments.json names one."""
+    presets = config.get("presets") or {}
+    return presets.get(role) or presets.get("drums" if role == "drums" else "default")
 
 
 # ---------------------------------------------------------------- outputs
@@ -1250,6 +1258,7 @@ if PROJECT.bpm then
 end
 
 local inserted, files, no_instrument = 0, 0, {}
+local presets_loaded, preset_missing, blended = 0, {}, {}
 local cleanup_ready = AUTO and AUTO.cleanup and install_jsfx("stem_cleanup.jsfx", CLEANUP_JSFX)
 local needs_sub = false
 for _, t in ipairs(TRACKS) do if t.synth then needs_sub = true end end
@@ -1269,12 +1278,29 @@ for _, t in ipairs(TRACKS) do
     reaper.SetMediaTrackInfo_Value(track, "I_RECINPUT", 4096 | (63 << 5))
     reaper.SetMediaTrackInfo_Value(track, "I_RECMON", 1)
   end
+  local loaded = nil
   if t.fx then
-    local loaded = false
     for _, name in ipairs(t.fx) do
-      if reaper.TrackFX_AddByName(track, name, false, 1) >= 0 then loaded = true break end
+      local fx = reaper.TrackFX_AddByName(track, name, false, 1)
+      if fx >= 0 then
+        loaded = name
+        if t.preset then
+          if reaper.TrackFX_SetPreset(track, fx, t.preset) then
+            presets_loaded = presets_loaded + 1
+          else
+            preset_missing[name .. ": \"" .. t.preset .. "\""] = true
+          end
+        end
+        break
+      end
     end
     if not loaded then no_instrument[#no_instrument + 1] = t.name end
+  end
+  -- Level-2 layers: unmute at a starting level, but only with a real instrument (not a placeholder).
+  if t.blend_db and not (loaded == "ReaSynDr" or loaded == "ReaSynth") then
+    reaper.SetMediaTrackInfo_Value(track, "B_MUTE", 0)
+    reaper.SetMediaTrackInfo_Value(track, "D_VOL", 10 ^ (t.blend_db / 20))
+    blended[#blended + 1] = t.name .. string.format(" (%.0f dB)", t.blend_db)
   end
   if t.path then
     files = files + 1
@@ -1354,6 +1380,13 @@ reaper.TrackList_AdjustWindows(false)
 reaper.UpdateArrange()
 reaper.Undo_EndBlock("Import Suno stems and MIDI parts", -1)
 
+local missing = {}
+for k in pairs(preset_missing) do missing[#missing + 1] = k end
+if #missing > 0 then
+  table.sort(missing)
+  log("Instrument presets not found (open the plugin, choose a sound, then + > Save preset with this name): "
+    .. table.concat(missing, "; "))
+end
 if #no_instrument > 0 then
   log("No instrument plugin could be loaded on: " .. table.concat(no_instrument, ", "))
 end
@@ -1366,6 +1399,8 @@ if AUTO then
   notes = notes .. "\n\nAutomatic adjustments:"
   if gain_set > 0 then notes = notes .. "\n- Stem gain: " .. AUTO.gain_staging.gain_db .. " dB on every stem (balance unchanged)" end
   if cleaned > 0 then notes = notes .. "\n- Cleanup and sharpen effect on " .. cleaned .. " stem(s)" end
+  if presets_loaded > 0 then notes = notes .. "\n- Your instrument presets loaded on " .. presets_loaded .. " track(s)" end
+  if #blended > 0 then notes = notes .. "\n- Layers switched on: " .. table.concat(blended, ", ") end
   if tuned > 0 then
     notes = notes .. "\n- ReaTune pitch correction (" .. KEY_TEXT .. ") on " .. tuned .. " stem(s)"
     if #tune_manual > 0 then notes = notes .. ": set its key by hand (see console)" end
@@ -1761,7 +1796,8 @@ end
 
 
 def make_lua(manifest, destination):
-    keys = ("name", "path", "kind", "depth", "mute", "color", "fx", "gain_db", "cleanup", "pitch_correct", "synth")
+    keys = ("name", "path", "kind", "depth", "mute", "color", "fx", "gain_db", "cleanup", "pitch_correct", "synth", "preset",
+            "blend_db")
     tracks = ",\n".join("  " + lua_value({k: t[k] for k in keys if t.get(k) is not None})
                         for t in manifest["reaper_tracks"])
     markers = ",\n".join(f"  {{ {m['time']!r}, {lua_value(m['name'])} }}" for m in manifest["chord_markers"])
@@ -1897,7 +1933,11 @@ SUB_LAYER_SYNTH = [-6.0, 30, 800, 100, 120, 0, 60, 32]
 BOOM_808_SYNTH = [-6.0, 45, 900, 0, 200, 12, 45, 32]
 
 
-def plan_tracks(audio, midi, instruments, low_end=()):
+DRUM_LAYER_DB = -8.0    # starting fader for the drum kit layered under the Suno drums
+SUB_LAYER_DB = -12.0    # starting fader for the sub layer
+
+
+def plan_tracks(audio, midi, instruments, low_end=(), blend=False):
     """REAPER layout: full mix first (muted), then a folder per stem with the stem audio and
     one track per MIDI part. MIDI files without a confident match get their own folder."""
     by_wav, unmatched = {}, []
@@ -1908,12 +1948,17 @@ def plan_tracks(audio, midi, instruments, low_end=()):
         elif m.get("part_files"):
             unmatched.append(m)
 
-    def part_tracks(m, cat):
+    def part_tracks(m, cat, stem=None):
         rows = []
+        best = m["suggested_audio_matches"][0] if m.get("suggested_audio_matches") else None
+        layer_drums = (blend and stem is not None and cat == "drums" and best and best["confidence"] == "high"
+                       and not re.search(r"perc", stem["file"], re.I))
         for pf in m.get("part_files", []):
             rows.append({"name": f"{label(m['file'])} - {pf['name']} (MIDI)", "path": pf["reaper_path"],
                          "kind": "midi", "depth": 0, "mute": True, "color": list(CATEGORY_COLORS[cat]),
-                         "fx": instrument_candidates(pf["role"], instruments)})
+                         "fx": instrument_candidates(pf["role"], instruments),
+                         "preset": instrument_preset(pf["role"], instruments),
+                         "blend_db": DRUM_LAYER_DB if layer_drums and pf["role"] == "drums" else None})
         return rows
 
     plan = []
@@ -1924,7 +1969,7 @@ def plan_tracks(audio, midi, instruments, low_end=()):
                 "kind": "audio", "depth": 0, "mute": cat == "mix", "color": color,
                 "gain_db": a.get("auto_gain_db"), "pitch_correct": a.get("pitch_correct"),
                 "cleanup": {k: v for k, v in a["cleanup"].items() if k != "reasons"} if a.get("cleanup") else None}
-        children = [row for m in by_wav.get(a["file"], []) for row in part_tracks(m, cat)]
+        children = [row for m in by_wav.get(a["file"], []) for row in part_tracks(m, cat, a)]
         if children:
             plan.append({"name": label(a["file"]).upper(), "kind": "folder", "depth": 1, "mute": False, "color": color})
             plan.append(stem)
@@ -1937,7 +1982,8 @@ def plan_tracks(audio, midi, instruments, low_end=()):
         plan.append({"name": "LOW END BOOST", "kind": "folder", "depth": 1, "mute": False, "color": color})
         for le in low_end:
             plan.append({"name": le["name"], "path": le["reaper_path"], "kind": "midi", "depth": 0, "mute": True,
-                         "color": color, "synth": SUB_LAYER_SYNTH if le["kind"] == "sub" else BOOM_808_SYNTH})
+                         "color": color, "synth": SUB_LAYER_SYNTH if le["kind"] == "sub" else BOOM_808_SYNTH,
+                         "blend_db": SUB_LAYER_DB if blend and le["kind"] == "sub" else None})
         plan[-1]["depth"] = -1
     for m in unmatched:
         cat = m["category"]
@@ -2128,6 +2174,21 @@ def build_report(m):
         lines += ["", "Synth controls: Level, Drive (more = audible on small speakers), Decay and Sustain "
                   "(note length), Pitch drop (0 = none), Fold (the octave the notes are moved into).", ""]
 
+    layers = [t for t in m.get("reaper_tracks", []) if t.get("blend_db") is not None]
+    preset_roles = sorted({t["preset"] for t in m.get("reaper_tracks", []) if t.get("preset")})
+    if layers or preset_roles:
+        lines += ["## Instrument presets and layers", ""]
+        if preset_roles:
+            lines.append("- **Presets:** these REAPER presets (from `instruments.json` > `presets`) are loaded on the "
+                         "MIDI tracks: " + ", ".join(f"`{p}`" for p in preset_roles) + ". If REAPER's console says "
+                         "one wasn't found, open that plugin, choose a sound, then click `+` > `Save preset` "
+                         "and type the exact name.")
+        for t in layers:
+            extra = (" It stays muted if only the placeholder ReaSynDr loads." if t.get("fx") else "")
+            lines.append(f"- **Switched on:** `{t['name']}` at {t['blend_db']:g} dB. It plays under the Suno stem; "
+                         "adjust its fader to taste, or mute it." + extra)
+        lines.append("")
+
     lines += ["## Warnings", ""]
     lines += [f"- {w}" for w in m["warnings"]] if m["warnings"] else ["- None."]
     lines += [
@@ -2162,7 +2223,7 @@ def safe_filename(name):
 
 
 def prepare(source, output, path_style="auto", instruments_path=None, min_part_notes=8, tuning=None, auto=True,
-            sharpen=True, pitch_correct=True, low_end_layers=True):
+            sharpen=True, pitch_correct=True, low_end_layers=True, blend=True):
     source, output = source.expanduser().resolve(), output.expanduser().resolve()
     if not source.is_dir():
         raise SystemExit(f"Source folder does not exist: {source}")
@@ -2433,7 +2494,7 @@ def prepare(source, output, path_style="auto", instruments_path=None, min_part_n
         "instruments": instruments, "warnings": warnings,
     }
     manifest["low_end"] = low_end
-    manifest["reaper_tracks"] = plan_tracks(audio, midi, instruments, low_end)
+    manifest["reaper_tracks"] = plan_tracks(audio, midi, instruments, low_end, blend)
 
     (output / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     (output / "production_report.md").write_text(build_report(manifest), encoding="utf-8")
@@ -2486,6 +2547,8 @@ def main():
                     help="Don't add ReaTune pitch correction to the bass and lead vocal stems")
     ap.add_argument("--no-low-end", action="store_true",
                     help="Don't add the LOW END BOOST tracks (sub layer and 808 on the kick)")
+    ap.add_argument("--no-blend", action="store_true",
+                    help="Keep the drum-kit and sub layers muted instead of switching them on at a starting level")
     ap.add_argument("--path-style", choices=["auto", "windows", "posix"], default="auto",
                     help="How file paths are written into REAPER_IMPORT.lua. 'auto' converts WSL paths "
                          "to Windows paths so REAPER on Windows can open them (default: auto)")
@@ -2497,7 +2560,7 @@ def main():
     inst = Path(args.instruments) if args.instruments else Path(__file__).resolve().parent / "instruments.json"
     prepare(src, Path(args.output) if args.output else src / "_reconstruction_studio",
             args.path_style, inst, args.min_part_notes, args.tuning, not args.no_auto,
-            not args.no_sharpen, not args.no_pitch_correct, not args.no_low_end)
+            not args.no_sharpen, not args.no_pitch_correct, not args.no_low_end, not args.no_blend)
 
 
 if __name__ == "__main__":

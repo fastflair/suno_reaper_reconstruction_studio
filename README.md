@@ -133,6 +133,7 @@ Options:
 | `--no-sharpen` | Keep the cleanup effect but leave out transient punch and the exciter |
 | `--no-pitch-correct` | Don't add ReaTune to the bass and lead vocal |
 | `--no-low-end` | Don't add the LOW END BOOST tracks |
+| `--no-blend` | Keep the drum-kit and sub layers muted instead of switching them on at a starting level |
 | `--min-part-notes N` | Skip MIDI parts with fewer notes (default 8; tiny parts are usually transcription noise) |
 | `--path-style auto/windows/posix` | How file paths are written for REAPER (default `auto`, see below) |
 
@@ -162,7 +163,32 @@ Paths in `REAPER_IMPORT.lua` are converted to Windows form (`F:\music\...`) auto
 
 ### Choosing instruments
 
-Edit `instruments.json` to name the plugins you own for each role (piano, bass, guitar, strings, harp, synth_pad, drums and so on). Use names as REAPER's FX browser shows them, such as `"VST3i: LABS (Spitfire Audio)"`. The first plugin REAPER finds is loaded; otherwise ReaSynth (or ReaSynDr for drums) is used.
+Edit `instruments.json` to name the plugins you own for each role (piano, bass, guitar, strings, harp, synth_pad, drums and so on). Use names as REAPER's FX browser shows them, such as `"VST3i: Surge XT (Surge Synth Team)"`. The first plugin REAPER finds is loaded; otherwise ReaSynth (or ReaSynDr for drums) is used.
+
+The included `instruments.json` is set up for three free plugins:
+
+| Parts | Plugin |
+|---|---|
+| Drums | MT-PowerDrumKit 2 (VST3) |
+| Piano and electric piano | Splice INSTRUMENT (VST3) |
+| Everything else: bass, pads, strings, synth voice, harp, guitar | Surge XT (VST3) |
+
+Install them into `C:\Program Files\Common Files\VST3` (both MT-PowerDrumKit files go in the same folder), then in REAPER use `Options` > `Preferences` > `Plug-ins` > `VST` > **Re-scan**.
+
+#### Your sounds on every import: presets
+
+Plugins start on their default sound (Surge XT's is a plain "Init" saw wave). To have every import load the sounds you chose, save them once as REAPER presets with the names in `instruments.json` > `presets`:
+
+| Preset name | Used for | Suggested sound |
+|---|---|---|
+| `Suno Drums` | all drum parts | MT-PowerDrumKit with the kit and mix you like |
+| `Suno Piano` | piano and electric piano | a piano in Splice INSTRUMENT |
+| `Suno Bass` | bass parts | a Surge XT patch from the **Basses** category |
+| `Suno Pad` | synth pads | a Surge XT **Pads** patch |
+| `Suno Strings` | string ensembles | a Surge XT strings-like pad |
+| `Suno Voice` | choir and synth voice guide parts | a Surge XT **Vox** or soft lead patch |
+
+To save one: open the plugin on any track, choose the sound, then click **`+`** (top right of the FX window) > **Save preset...** and type the exact name. REAPER remembers presets per plugin, so this works in every project. Until a preset exists, the import loads the plugin's default sound and REAPER's console lists the missing names. You can rename them or add other roles (for example `"harp"` or `"default"`) in `instruments.json`.
 
 ## 4. Import into REAPER
 
@@ -224,9 +250,10 @@ You can export straight away, or go further. Pick a level:
 3. **Save** (`Ctrl+S`), then export: `File` > `Render...` > **Render 1 file**. The settings are already filled in, and you get `<song>_440.wav`.
 4. **For 432 Hz:** run `RETUNE_TO_432.lua` from the action list (only if you used `--tuning 432`). See [Retune the finished song to 432 Hz](#retune-the-finished-song-to-432-hz).
 
-**Level 2, medium (add 15–30 minutes): heavier bass, punchier drums.**
-- **Heavier bass:** in the **LOW END BOOST** folder, unmute **Sub layer** and raise its fader slowly during a loud part. Stop when the bass feels full but not boomy, and check on headphones. The **808 boom** track adds a hit on every kick, so it does more on songs with a busy kick pattern.
-- **Punchier drums:** in the **DRUMS** folder, unmute the drum MIDI track (it plays your drum plugin, such as MT-PowerDrumKit). Keep the Suno drum stem playing and blend the two with their faders.
+**Level 2, medium (add 15–30 minutes): heavier bass, punchier drums.** The import now switches these layers on for you at starting levels (use `--no-blend` to keep them muted):
+- **Punchier drums:** the drum MIDI track in the **DRUMS** folder plays your drum plugin (MT-PowerDrumKit) at −8 dB under the Suno drum stem. It's only switched on when the drum MIDI matched the drum stem with high confidence and a real drum plugin loaded, not the ReaSynDr placeholder. Balance the two faders: more kit for sharper hits, more Suno stem for the original feel.
+- **Heavier bass:** **Sub layer** in the **LOW END BOOST** folder plays at −12 dB. Raise its fader during a loud part until the bass feels full but not boomy, and check on headphones. The **808 boom** track stays muted; try it on songs with a busy kick pattern.
+- **Your sounds:** if you've saved the presets described in [Choosing instruments](#choosing-instruments), the MIDI tracks already play them. Otherwise, pick sounds now and save the presets so the next song gets them automatically.
 - Then export as in level 1.
 
 **Level 3, full rebuild: replace Suno parts with your own instruments.** This changes the song most and takes longest. Follow the steps below, one folder at a time. Re-recording the vocal yourself is the single biggest change.

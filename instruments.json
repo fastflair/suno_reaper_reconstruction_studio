@@ -9,6 +9,15 @@
       "ReaSynDr"
     ]
   },
+  "_presets_comment": "presets: a REAPER preset name per role, loaded after the plugin. Make one by opening the plugin on any track, choosing a sound, then + > Save preset and typing the name. 'default' covers roles without their own entry; 'drums' covers drum parts. Missing presets are reported in REAPER's console and the plugin keeps its default sound.",
+  "presets": {
+    "drums": "Suno Drums",
+    "piano": "Suno Piano",
+    "bass": "Suno Bass",
+    "synth_pad": "Suno Pad",
+    "ensemble": "Suno Strings",
+    "choir": "Suno Voice"
+  },
   "default": [
     "VST3i: Surge XT (Surge Synth Team)",
     "Surge XT (Surge Synth Team)",
