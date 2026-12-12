@@ -214,6 +214,23 @@ An earlier version of `--tuning 432` shifted the Suno stems at import, which lea
 3. In **Take properties**, change **Pitch adjust (semitones)** to **0**.
 4. Click **OK**.
 
+### What to do after the import: three levels
+
+You can export straight away, or go further. Pick a level:
+
+**Level 1, quick (about 10 minutes): check, then export.** Everything automatic is already applied; the MIDI tracks are muted, so they don't change the sound.
+1. **Listen through once** and watch the master meter. It shouldn't hit red; if it does, lower the master fader.
+2. **Compare with the original.** Solo the muted **Full Mix** track at the top to hear Suno's original, then unsolo it. Toggle each automatic effect's bypass to check it helps. Bypass any that sound worse, for example ReaTune making a vocal robotic or the exciter making a stem harsh.
+3. **Save** (`Ctrl+S`), then export: `File` > `Render...` > **Render 1 file**. The settings are already filled in, and you get `<song>_440.wav`.
+4. **For 432 Hz:** run `RETUNE_TO_432.lua` from the action list (only if you used `--tuning 432`). See [Retune the finished song to 432 Hz](#retune-the-finished-song-to-432-hz).
+
+**Level 2, medium (add 15–30 minutes): heavier bass, punchier drums.**
+- **Heavier bass:** in the **LOW END BOOST** folder, unmute **Sub layer** and raise its fader slowly during a loud part. Stop when the bass feels full but not boomy, and check on headphones. The **808 boom** track adds a hit on every kick, so it does more on songs with a busy kick pattern.
+- **Punchier drums:** in the **DRUMS** folder, unmute the drum MIDI track (it plays your drum plugin, such as MT-PowerDrumKit). Keep the Suno drum stem playing and blend the two with their faders.
+- Then export as in level 1.
+
+**Level 3, full rebuild: replace Suno parts with your own instruments.** This changes the song most and takes longest. Follow the steps below, one folder at a time. Re-recording the vocal yourself is the single biggest change.
+
 ## 5. Rebuild the song in REAPER
 
 Work through one stem at a time. Open `production_report.md` next to REAPER: it lists, for each stem, what Suno transcribed, the suggested instrument and any audio problems.
