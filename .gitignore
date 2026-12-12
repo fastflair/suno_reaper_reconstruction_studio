@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+
+# Audio / MIDI / REAPER project data (keep song material out of the repo)
+*.wav
+*.wave
+*.mid
+*.midi
+*.rpp
+*.rpp-bak
+*.reapeaks
+
+# Generated outputs
+*_manifest.json
+*_inventory.csv
+
+# OS / editor
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
