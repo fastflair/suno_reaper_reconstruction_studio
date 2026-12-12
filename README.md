@@ -17,9 +17,15 @@ A local utility that turns one Suno song (its WAV stems and MIDI files) into a r
 3. **It builds the REAPER project for you** (`REAPER_IMPORT.lua`):
    - one folder per stem, with the Suno audio and each MIDI part on its own track with an instrument loaded;
    - the tempo, key/chord markers and sample rate set;
-   - the render settings filled in.
-4. **You improve the song in REAPER.** Swap in better instruments, fix the MIDI notes, replace or layer the weakest parts, re-record vocals if you can, then mix. These steps are what make the song sound better and less generic. The biggest gains come from replacing parts with real or well-sampled instruments and real performances, not from processing the Suno audio.
-5. **Optional: retune to A4 = 432 Hz** (`RETUNE_TO_432.lua`). This shifts the finished mix down by about a third of a semitone (about −31 cents) without changing its tempo. It makes the song very slightly lower in pitch. It doesn't make it cleaner or sharper, and many listeners can't hear the difference; it's a matter of taste.
+   - the render settings filled in;
+   - a few safe automatic adjustments (see below).
+4. **It applies automatic adjustments** in REAPER. These are standard mixing housekeeping, not a cure for the generated sound:
+   - **Gain staging:** every stem is lowered by the same amount, so the mix has headroom.
+   - **A cleanup effect** on stems that need it: low cut, mono bass, narrower phasey stereo.
+   - **A gentle master chain:** EQ, light compression and a limiter.
+   - **A loudness-normalized render** at −14 LUFS.
+5. **You improve the song in REAPER.** Swap in better instruments, fix the MIDI notes, replace or layer the weakest parts, re-record vocals if you can, then mix. These steps are what make the song sound better and less generic. The biggest gains come from replacing parts with real or well-sampled instruments and real performances, not from processing the Suno audio.
+6. **Optional: retune to A4 = 432 Hz** (`RETUNE_TO_432.lua`). This shifts the finished mix down by about a third of a semitone (about −31 cents) without changing its tempo. It makes the song very slightly lower in pitch. It doesn't make it cleaner or sharper, and many listeners can't hear the difference; it's a matter of taste.
 
 
 ## What it does
@@ -32,6 +38,7 @@ Everything happens before REAPER: the tool analyzes one Suno song's stems and MI
 - **Clean MIDI parts:** each Suno MIDI file is split into one file per instrument (Suno labels parts with General MIDI instruments) at a single steady tempo, with stray drum hits separated. Note timing is kept within a millisecond of the original, so the parts still line up with the audio.
 - **Instrument suggestions** per stem, from the instruments Suno transcribed and the sound of the stem.
 - **REAPER project template:** one folder per stem holding the Suno audio and its MIDI parts, a virtual instrument on each MIDI track (from `instruments.json`), MIDI input and monitoring set up, colors, project sample rate and tempo, and a marker at every chord change.
+- **Automatic adjustments:** gain staging, a cleanup effect per stem (high-pass, mono bass, stereo width) set from the analysis, a starter master chain, and loudness-normalized rendering. Use `--no-auto` to skip them.
 - **Render presets and 432 Hz retuning:** the import fills in REAPER's render settings. With `--tuning 432`, a second script retunes the finished mix by the exact amount measured from the stems and renders it (see [Retune the finished song to 432 Hz](#retune-the-finished-song-to-432-hz)).
 - Never changes the source WAV or MIDI files.
 
@@ -119,6 +126,7 @@ Options:
 | `--output FOLDER` | Where to write the results (default: `SONG\_reconstruction_studio`) |
 | `--tuning 432` | Also write `RETUNE_TO_432.lua`, which retunes your finished mix to A4 = 432 Hz and renders it. The pitch shift is calculated from the stems' measured tuning. The stems themselves are imported at their normal tuning. See [section 6](#retune-the-finished-song-to-432-hz). |
 | `--instruments FILE` | Instrument plugin list to use (default: `instruments.json` next to the script) |
+| `--no-auto` | Skip the automatic adjustments: gain staging, cleanup effect, master chain and render loudness |
 | `--min-part-notes N` | Skip MIDI parts with fewer notes (default 8; tiny parts are usually transcription noise) |
 | `--path-style auto/windows/posix` | How file paths are written for REAPER (default `auto`, see below) |
 
@@ -166,6 +174,19 @@ What you get:
 - A full-mix reference, if your folder had one, muted at the top.
 - **Render settings filled in** (`File` > `Render...`): master mix, entire project with a 1-second tail, 48 kHz stereo WAV, 24-bit. The file name is `<song>_440.wav` (e.g. `7_bells_440.wav`), saved in the output folder.
 
+### Automatic adjustments
+
+Unless you used `--no-auto`, the import script also applies these. The report's "Automatic adjustments" section lists exactly what was applied to your song. Each can be changed or switched off in REAPER, and the original files are untouched.
+
+| Adjustment | What it does | Where to change it |
+|---|---|---|
+| **Gain staging** | Lowers every Suno stem by the same amount (e.g. −5.9 dB), so the summed mix sits near −20 LUFS. That leaves headroom for effects; the balance between stems doesn't change. A full-mix reference, if present, is loudness-matched for fair comparison. | Each item's volume: `Media Item Properties` (F2) > Volume |
+| **Cleanup effect** | Adds `JS: Suno Studio Stem Cleanup` to stems that need it. It applies a high-pass below the lowest note the part plays (cuts rumble and mud), makes the bass mono below 120 Hz, and narrows phasey stereo to 70%. | The track's `FX` button. Drag the sliders, or bypass the effect to compare. |
+| **Master chain** | ReaEQ (flat, ready for tone tweaks), ReaComp (2:1 at −18 dB, attack 30 ms, release 150 ms: light "glue"), ReaLimit (ceiling −1 dB). | The master track's `FX` button |
+| **Render loudness** | The render is normalized to −14 LUFS integrated with a −1 dB true-peak limit, the common streaming target. The retune script uses the same setting. | `File` > `Render...` > Normalize/Limit |
+
+The cleanup effect is a small JSFX that the script writes into REAPER's `Effects/Suno Studio` folder the first time it runs.
+
 The script refuses to run in a project that already has tracks, and places every file at 0:00 whatever the edit cursor position.
 
 ### If your stems were imported retuned (projects made before this update)
@@ -210,9 +231,9 @@ Tips by instrument:
 
 ## 6. Mix and export
 
-1. **Gain-stage.** Pull stem and instrument levels down so the loudest parts peak around −10 to −6 dBFS before adding effects.
+1. **Gain-stage.** The Suno stems are already lowered automatically. Keep the instruments you add at a similar level: loudest parts peaking around −10 to −6 dBFS.
 2. **Mix.** Balance the folders, then add EQ, compression and reverb on the folder tracks.
-3. **Check loudness.** Put a loudness meter on the master (JS: Loudness Meter Peak/RMS/LUFS). A common target for streaming is about −14 LUFS integrated with true peak at or below −1 dBTP.
+3. **Check loudness.** Put a loudness meter on the master (JS: Loudness Meter Peak/RMS/LUFS) to see how the mix develops. The render is normalized to −14 LUFS with a −1 dBTP true-peak limit automatically, so you don't need to push the mix loud yourself.
 4. **Check for clipping.** Play the loudest part and watch the master meter. If it hits 0 dB (red), lower the master fader a little.
 5. **Keep your originals.** Keep the Suno files and your Suno project details along with the REAPER project.
 
@@ -233,6 +254,7 @@ Tips by instrument:
 | Resample mode | **Sinc Interpolation: 192pt** (not set by the script; choose it once) |
 | Format | **WAV**, WAV bit depth **24 bit PCM** |
 | Dither | Off (not needed at 24-bit) |
+| Normalize/Limit | Normalize to −14 LUFS-I, brickwall limit −1 dB true peak (set automatically unless `--no-auto`) |
 
 Leave the other options at their defaults. Click **Dry run (no output)** first if you want REAPER to measure the song without writing a file: its peak should stay below about −1 dB. Then click **Render 1 file**.
 
@@ -281,6 +303,12 @@ A name in `instruments.json` doesn't match REAPER's FX browser exactly. The trac
 
 **A MIDI part sounds out of time with the stem**  
 Make sure you answered No to importing the MIDI tempo map, so the project stays at the tempo the script set. If the report warns that the tempo really changes during the song, the audio and MIDI still line up, but the bar grid will drift slightly.
+
+**"The cleanup effect could not be loaded" in REAPER's console**  
+REAPER hadn't noticed the newly installed effect yet. Open the FX browser on any track, press **F5** to rescan, and add `JS: Suno Studio Stem Cleanup` to the listed stems by hand, with the settings from the report's "Automatic adjustments" section. Running the import script again in a new project also works.
+
+**ReaComp or ReaLimit settings look wrong**  
+The script sets them by matching the values REAPER displays. If a REAPER version names a control differently, the console says so; set threshold, ratio and ceiling by hand as listed in the report.
 
 **Rebuilt instruments sound out of tune against the stems**  
 The stems were probably imported with an earlier version of `--tuning 432`. Set their pitch back to 0 (see [If your stems were imported retuned](#if-your-stems-were-imported-retuned-projects-made-before-this-update)) and retune the finished song instead.

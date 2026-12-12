@@ -632,6 +632,7 @@ def note_stats(part, ppq, bpm, flats):
     dev_ms = np.minimum(off, grid - off) / ppq * 60 / bpm * 1000
     stats.update({
         "lowest_note": None if part["is_drums"] else note_name(int(pitch.min()), flats),
+        "lowest_pitch": None if part["is_drums"] else int(pitch.min()),
         "highest_note": None if part["is_drums"] else note_name(int(pitch.max()), flats),
         "velocity_mean": round(float(vel.mean()), 1), "velocity_std": round(float(vel.std()), 1),
         "velocity_min": int(vel.min()), "velocity_max": int(vel.max()),
@@ -990,6 +991,60 @@ def instrument_advice(a, midi_item):
     return out
 
 
+# ---------------------------------------------------------------- automatic adjustments
+
+MIX_TARGET_LUFS = -20.0       # stems are lowered so the summed mix lands about here: headroom for effects
+RENDER_LUFS, RENDER_TRUE_PEAK = -14.0, -1.0
+HIGHPASS_DEFAULTS = {"vocals": 90, "guitar": 80, "keys": 60, "strings": 60, "brass": 80, "woodwinds": 100,
+                     "other": 60}
+MASTER_CHAIN = {"comp_threshold_db": -18.0, "comp_ratio": 2.0, "comp_attack_ms": 30.0, "comp_release_ms": 150.0,
+                "limit_ceiling_db": -1.0}
+
+
+def gain_staging(audio):
+    """One gain for every stem (keeps the balance) so the summed mix is near MIX_TARGET_LUFS."""
+    stems = [a for a in audio if a["category"] != "mix" and a["integrated_lufs"] is not None]
+    if not stems:
+        return None
+    estimate = 10 * math.log10(sum(10 ** (a["integrated_lufs"] / 10) for a in stems))
+    gain = round(min(6.0, max(-24.0, MIX_TARGET_LUFS - estimate)), 1)
+    return {"gain_db": gain, "estimated_mix_lufs": round(estimate, 1),
+            "target_lufs": MIX_TARGET_LUFS}
+
+
+def cleanup_plan(a, midi_item):
+    """Settings for the cleanup effect on one stem, from the analysis; None if nothing to do."""
+    cat = a["category"]
+    if cat == "mix" or a["integrated_lufs"] is None or a["integrated_lufs"] < -50:
+        return None
+    plan = {"highpass_hz": 0, "mono_below_hz": 0, "width_percent": 100}
+    reasons = []
+    if cat in HIGHPASS_DEFAULTS:
+        hp = HIGHPASS_DEFAULTS[cat]
+        lows = [p["lowest_pitch"] for p in (midi_item or {}).get("parts", [])
+                if p.get("lowest_pitch") is not None and p["notes"] >= 8 and p.get("share_percent", 0) >= 25]
+        if lows:
+            # Stay below the lowest note the part plays (75% of its fundamental).
+            hp = min(hp, int(0.75 * 440 * 2 ** ((min(lows) - 69) / 12)))
+        if hp >= 30:
+            plan["highpass_hz"] = hp
+            reasons.append(f"high-pass at {hp} Hz to clear low-end mud")
+    if a["dc_offset"] > 0.002 and plan["highpass_hz"] == 0:
+        plan["highpass_hz"] = 20
+        reasons.append("high-pass at 20 Hz to remove DC offset")
+    if cat == "bass" and a["channels"] >= 2:
+        plan["mono_below_hz"] = 120
+        reasons.append("mono below 120 Hz for a solid low end")
+    corr = a.get("stereo_correlation")
+    if cat not in ("bass", "fx") and corr is not None and corr < 0.2:
+        plan["width_percent"] = 70
+        reasons.append(f"stereo width 70% (correlation {corr}: phasey)")
+    if not reasons:
+        return None
+    plan["reasons"] = reasons
+    return plan
+
+
 CATEGORY_TIPS = {
     "vocals": "Vocals give generated songs away most. A metallic or warbly tone, smeared consonants and "
               "unnatural breaths are hard to fix with EQ. A re-sung vocal is the biggest single upgrade.",
@@ -1077,9 +1132,13 @@ __MARKERS__
 }
 local RENDER = __RENDER__
 local RETUNE = __RETUNE__
+local AUTO = __AUTO__
+local CLEANUP_JSFX = [==[
+__JSFX__]==]
 
 local function log(s) reaper.ShowConsoleMsg(s .. "\n") end
 __RENDER_FUNCTION__
+__AUTO_FUNCTIONS__
 
 if reaper.CountTracks(0) > 0 then
   reaper.ShowMessageBox("This project already contains tracks. Create a new empty project first (File > New project).", TITLE, 0)
@@ -1112,6 +1171,8 @@ if PROJECT.bpm then
 end
 
 local inserted, files, no_instrument = 0, 0, {}
+local cleanup_ready = AUTO and AUTO.cleanup and install_cleanup_fx()
+local cleaned, cleanup_failed, gain_set = 0, 0, 0
 for _, t in ipairs(TRACKS) do
   local index = reaper.CountTracks(0)
   reaper.InsertTrackAtIndex(index, true)
@@ -1143,6 +1204,11 @@ for _, t in ipairs(TRACKS) do
       reaper.InsertMedia(t.path, 0)
       if reaper.CountTrackMediaItems(track) > before then
         inserted = inserted + 1
+        local item = reaper.GetTrackMediaItem(track, before)
+        if AUTO and AUTO.gain_staging and t.gain_db and item then
+          reaper.SetMediaItemInfo_Value(item, "D_VOL", 10 ^ (t.gain_db / 20))
+          gain_set = gain_set + 1
+        end
       else
         log("Could not insert: " .. t.path)
       end
@@ -1150,11 +1216,36 @@ for _, t in ipairs(TRACKS) do
   end
 end
 
+-- Cleanup effect on the stems that need it (separate pass, after all files are in).
+if cleanup_ready then
+  for i = 0, reaper.CountTracks(0) - 1 do
+    local track = reaper.GetTrack(0, i)
+    local t = TRACKS[i + 1]
+    if t and t.cleanup then
+      local fx = add_cleanup_fx(track)
+      if fx >= 0 then
+        reaper.TrackFX_SetParam(track, fx, 0, t.cleanup.highpass_hz)
+        reaper.TrackFX_SetParam(track, fx, 1, t.cleanup.mono_below_hz)
+        reaper.TrackFX_SetParam(track, fx, 2, t.cleanup.width_percent)
+        cleaned = cleaned + 1
+      else
+        cleanup_failed = cleanup_failed + 1
+      end
+    end
+  end
+  if cleanup_failed > 0 then
+    log("The cleanup effect could not be loaded on " .. cleanup_failed .. " track(s). In the FX browser, " ..
+      "press F5 to rescan, then add 'JS: Suno Studio Stem Cleanup' by hand (see production_report.md for settings).")
+  end
+end
+local master_chain = AUTO and AUTO.master and setup_master(AUTO.master) or {}
+
 for _, m in ipairs(MARKERS) do
   reaper.AddProjectMarker2(0, false, m[1], 0, m[2], -1, 0)
 end
 
-set_render_settings(RENDER.directory, RENDER.pattern, RENDER.samplerate, RENDER.tail_ms)
+set_render_settings(RENDER.directory, RENDER.pattern, RENDER.samplerate, RENDER.tail_ms,
+                    AUTO and AUTO.render_loudness or nil)
 
 reaper.SetOnlyTrackSelected(reaper.GetTrack(0, 0))
 reaper.SetEditCurPos(0, true, false)
@@ -1171,6 +1262,16 @@ if PROJECT.bpm then notes = notes .. "\nTempo: " .. PROJECT.bpm .. " BPM. Chord 
 notes = notes .. "\n\nEach folder holds the Suno stem and its MIDI parts. MIDI tracks are muted;"
 notes = notes .. "\nunmute or solo one to hear its instrument against the stem."
 if PROJECT.has_mix then notes = notes .. "\nThe full-mix reference track is muted too." end
+if AUTO then
+  notes = notes .. "\n\nAutomatic adjustments:"
+  if gain_set > 0 then notes = notes .. "\n- Stem gain: " .. AUTO.gain_staging.gain_db .. " dB on every stem (balance unchanged)" end
+  if cleaned > 0 then notes = notes .. "\n- Cleanup effect on " .. cleaned .. " stem(s)" end
+  if #master_chain > 0 then notes = notes .. "\n- Master: " .. table.concat(master_chain, ", ") end
+  if AUTO.render_loudness then
+    notes = notes .. "\n- Render normalized to " .. AUTO.render_loudness.lufs .. " LUFS, true peak " ..
+      AUTO.render_loudness.true_peak_db .. " dB"
+  end
+end
 notes = notes .. "\n\nRender settings are filled in: " .. RENDER.pattern .. ".wav in " .. RENDER.directory .. "."
 if RETUNE then
   notes = notes .. "\nWhen the mix is rendered, run " .. RETUNE .. " to make the retuned version."
@@ -1179,10 +1280,183 @@ reaper.ShowMessageBox(notes, TITLE, 0)
 """
 
 
+JSFX_STEM_CLEANUP = r"""desc:Suno Studio Stem Cleanup
+//tags: filter utility stereo
+//author: Suno-to-REAPER Reconstruction Studio
+// High-pass filter (24 dB/octave), mono below a frequency, and stereo width.
+// Installed and set up by REAPER_IMPORT.lua; adjust the sliders freely.
+
+slider1:0<0,400,1>High-pass frequency (Hz, 0 = off)
+slider2:0<0,300,1>Mono below (Hz, 0 = off)
+slider3:100<0,150,1>Stereo width (%)
+
+in_pin:left input
+in_pin:right input
+out_pin:left output
+out_pin:right output
+
+@init
+l1x1 = l1x2 = l1y1 = l1y2 = l2x1 = l2x2 = l2y1 = l2y2 = 0;
+r1x1 = r1x2 = r1y1 = r1y2 = r2x1 = r2x2 = r2y1 = r2y2 = 0;
+sx1 = sx2 = sy1 = sy2 = tx1 = tx2 = ty1 = ty2 = 0;
+
+@slider
+// RBJ high-pass biquad, Q = 0.7071; two in series give 24 dB/octave.
+hp_on = slider1 > 0;
+hp_on ? (
+  w0 = 2 * $pi * slider1 / srate;
+  cw = cos(w0);
+  al = sin(w0) / (2 * 0.70710678);
+  a0 = 1 + al;
+  hb0 = (1 + cw) / 2 / a0;
+  hb1 = -(1 + cw) / a0;
+  hb2 = hb0;
+  ha1 = -2 * cw / a0;
+  ha2 = (1 - al) / a0;
+);
+// The side (stereo) signal goes through the same 24 dB/octave high-pass, so the
+// sound below this frequency becomes mono.
+mono_on = slider2 > 0;
+mono_on ? (
+  w1 = 2 * $pi * slider2 / srate;
+  cw1 = cos(w1);
+  al1 = sin(w1) / (2 * 0.70710678);
+  b01 = 1 + al1;
+  mb0 = (1 + cw1) / 2 / b01;
+  mb1 = -(1 + cw1) / b01;
+  mb2 = mb0;
+  ma1 = -2 * cw1 / b01;
+  ma2 = (1 - al1) / b01;
+);
+width = slider3 / 100;
+
+@sample
+l = spl0;
+r = spl1;
+hp_on ? (
+  y = hb0 * l + hb1 * l1x1 + hb2 * l1x2 - ha1 * l1y1 - ha2 * l1y2;
+  l1x2 = l1x1; l1x1 = l; l1y2 = l1y1; l1y1 = y; l = y;
+  y = hb0 * l + hb1 * l2x1 + hb2 * l2x2 - ha1 * l2y1 - ha2 * l2y2;
+  l2x2 = l2x1; l2x1 = l; l2y2 = l2y1; l2y1 = y; l = y;
+  y = hb0 * r + hb1 * r1x1 + hb2 * r1x2 - ha1 * r1y1 - ha2 * r1y2;
+  r1x2 = r1x1; r1x1 = r; r1y2 = r1y1; r1y1 = y; r = y;
+  y = hb0 * r + hb1 * r2x1 + hb2 * r2x2 - ha1 * r2y1 - ha2 * r2y2;
+  r2x2 = r2x1; r2x1 = r; r2y2 = r2y1; r2y1 = y; r = y;
+);
+m = (l + r) * 0.5;
+s = (l - r) * 0.5;
+mono_on ? (
+  y = mb0 * s + mb1 * sx1 + mb2 * sx2 - ma1 * sy1 - ma2 * sy2;
+  sx2 = sx1; sx1 = s; sy2 = sy1; sy1 = y; s = y;
+  y = mb0 * s + mb1 * tx1 + mb2 * tx2 - ma1 * ty1 - ma2 * ty2;
+  tx2 = tx1; tx1 = s; ty2 = ty1; ty1 = y; s = y;
+);
+s *= width;
+spl0 = m + s;
+spl1 = m - s;
+"""
+
+LUA_AUTO_FUNCTIONS = r"""
+-- Automatic adjustments --------------------------------------------------------
+
+-- Write the cleanup effect (a JSFX) into REAPER's Effects folder so tracks can load it.
+local function install_cleanup_fx()
+  local dir = reaper.GetResourcePath() .. "/Effects/Suno Studio"
+  reaper.RecursiveCreateDirectory(dir, 0)
+  local f = io.open(dir .. "/stem_cleanup.jsfx", "w")
+  if not f then
+    log("Could not write the cleanup effect to " .. dir)
+    return false
+  end
+  f:write(CLEANUP_JSFX)
+  f:close()
+  return true
+end
+
+local function add_cleanup_fx(track)
+  for _, name in ipairs({ "JS:Suno Studio/stem_cleanup.jsfx", "JS:Suno Studio/stem_cleanup",
+                          "JS: Suno Studio Stem Cleanup" }) do
+    local fx = reaper.TrackFX_AddByName(track, name, false, -1)
+    if fx >= 0 then return fx end
+  end
+  return -1
+end
+
+local function find_param(track, fx, word)
+  for p = 0, reaper.TrackFX_GetNumParams(track, fx) - 1 do
+    local _, name = reaper.TrackFX_GetParamName(track, fx, p, "")
+    if name:lower():find(word, 1, true) then return p end
+  end
+end
+
+-- The number REAPER displays for a control (e.g. "-18.0", "2.0:1", "1.2k").
+local function shown(track, fx, p)
+  local _, s = reaper.TrackFX_GetFormattedParamValue(track, fx, p, "")
+  local low = s:lower()
+  if low:find("inf", 1, true) then return low:find("-", 1, true) and -1e9 or 1e9 end
+  local v = tonumber(s:match("[-+]?%d*%.?%d+"))
+  if v and low:find("%d%s*k") then v = v * 1000 end
+  return v
+end
+
+-- Set a plugin control to a displayed value (dB, ms, ratio...), whatever its internal scale.
+local function set_shown(track, fx, word, target)
+  local p = find_param(track, fx, word)
+  if not p then return false end
+  reaper.TrackFX_SetParamNormalized(track, fx, p, 0)
+  local v0 = shown(track, fx, p)
+  reaper.TrackFX_SetParamNormalized(track, fx, p, 1)
+  local v1 = shown(track, fx, p)
+  if not v0 or not v1 or v0 == v1 then return false end
+  local up = v1 > v0
+  local lo, hi = 0, 1
+  for _ = 1, 30 do
+    local mid = (lo + hi) / 2
+    reaper.TrackFX_SetParamNormalized(track, fx, p, mid)
+    local v = shown(track, fx, p)
+    if v == nil then return false end
+    if (v < target) == up then lo = mid else hi = mid end
+  end
+  -- The display is rounded: take whichever side of the boundary shows closest to the target.
+  reaper.TrackFX_SetParamNormalized(track, fx, p, lo)
+  local vlo = shown(track, fx, p) or target
+  reaper.TrackFX_SetParamNormalized(track, fx, p, hi)
+  local vhi = shown(track, fx, p) or target
+  if math.abs(vlo - target) < math.abs(vhi - target) then
+    reaper.TrackFX_SetParamNormalized(track, fx, p, lo)
+  end
+  return true
+end
+
+-- Starter master chain: flat ReaEQ, gentle ReaComp, ReaLimit with a ceiling below 0 dB.
+local function setup_master(cfg)
+  local master = reaper.GetMasterTrack(0)
+  local done = {}
+  if reaper.TrackFX_AddByName(master, "ReaEQ", false, 1) >= 0 then done[#done + 1] = "ReaEQ (flat)" end
+  local comp = reaper.TrackFX_AddByName(master, "ReaComp", false, 1)
+  if comp >= 0 then
+    local ok = set_shown(master, comp, "thresh", cfg.comp_threshold_db)
+    ok = set_shown(master, comp, "ratio", cfg.comp_ratio) and ok
+    set_shown(master, comp, "attack", cfg.comp_attack_ms)
+    set_shown(master, comp, "release", cfg.comp_release_ms)
+    done[#done + 1] = ok and "ReaComp" or "ReaComp (check its settings)"
+    if not ok then log("ReaComp: could not set threshold/ratio; please set them by hand.") end
+  end
+  local lim = reaper.TrackFX_AddByName(master, "ReaLimit", false, 1)
+  if lim >= 0 then
+    local ok = set_shown(master, lim, "ceiling", cfg.limit_ceiling_db)
+    done[#done + 1] = ok and "ReaLimit" or "ReaLimit (check its ceiling)"
+    if not ok then log("ReaLimit: could not set the ceiling; please set it by hand.") end
+  end
+  return done
+end
+"""
+
+
 # Shared by both scripts: fill in the project's render settings (File > Render...).
 LUA_RENDER_FUNCTION = r"""
 local WAV_24BIT = "ZXZhdxgAAQ=="  -- REAPER's render format code for WAV, 24-bit PCM
-local function set_render_settings(directory, pattern, samplerate, tail_ms)
+local function set_render_settings(directory, pattern, samplerate, tail_ms, loudness)
   reaper.GetSetProjectInfo(0, "RENDER_SETTINGS", 0, true)        -- source: master mix
   reaper.GetSetProjectInfo(0, "RENDER_BOUNDSFLAG", 1, true)      -- bounds: entire project
   reaper.GetSetProjectInfo(0, "RENDER_SRATE", samplerate, true)
@@ -1196,12 +1470,18 @@ local function set_render_settings(directory, pattern, samplerate, tail_ms)
   if format == "" or format:sub(1, 5) ~= "ZXZhd" then  -- not WAV yet
     reaper.GetSetProjectInfo_String(0, "RENDER_FORMAT", WAV_24BIT, true)
   end
+  if loudness then
+    -- Normalize to integrated loudness (LUFS-I) with a true-peak brickwall limit.
+    reaper.GetSetProjectInfo(0, "RENDER_NORMALIZE", 1 | 64 | 128, true)
+    reaper.GetSetProjectInfo(0, "RENDER_NORMALIZE_TARGET", 10 ^ (loudness.lufs / 20), true)
+    reaper.GetSetProjectInfo(0, "RENDER_BRICKWALL", 10 ^ (loudness.true_peak_db / 20), true)
+  end
 end
 """
 
 
 def make_lua(manifest, destination):
-    keys = ("name", "path", "kind", "depth", "mute", "color", "fx")
+    keys = ("name", "path", "kind", "depth", "mute", "color", "fx", "gain_db", "cleanup")
     tracks = ",\n".join("  " + lua_value({k: t[k] for k in keys if t.get(k) is not None})
                         for t in manifest["reaper_tracks"])
     markers = ",\n".join(f"  {{ {m['time']!r}, {lua_value(m['name'])} }}" for m in manifest["chord_markers"])
@@ -1210,7 +1490,10 @@ def make_lua(manifest, destination):
            .replace("__TRACKS__", tracks).replace("__MARKERS__", markers)
            .replace("__RENDER__", lua_value(manifest["render"]))
            .replace("__RETUNE__", lua_value(manifest["summary"].get("retune_script")))
-           .replace("__RENDER_FUNCTION__", LUA_RENDER_FUNCTION))
+           .replace("__RENDER_FUNCTION__", LUA_RENDER_FUNCTION)
+           .replace("__AUTO_FUNCTIONS__", LUA_AUTO_FUNCTIONS)
+           .replace("__AUTO__", lua_value(manifest["auto"]))
+           .replace("__JSFX__", JSFX_STEM_CLEANUP))
     destination.write_text(lua, encoding="utf-8")
 
 
@@ -1299,7 +1582,7 @@ reaper.SetEditCurPos(0, true, false)
 reaper.UpdateArrange()
 
 -- 4. Fill in the render settings and render.
-set_render_settings(out_dir, CFG.pattern, CFG.samplerate, 0)
+set_render_settings(out_dir, CFG.pattern, CFG.samplerate, 0, CFG.loudness)
 reaper.Undo_EndBlock("Retune mix to " .. CFG.target .. " Hz", -1)
 
 local out = join(out_dir, CFG.pattern .. ".wav")
@@ -1352,7 +1635,9 @@ def plan_tracks(audio, midi, instruments):
         cat = a["category"]
         color = list(CATEGORY_COLORS[cat])
         stem = {"name": f"{label(a['file'])} (Suno {'mix' if cat == 'mix' else 'stem'})", "path": a["reaper_path"],
-                "kind": "audio", "depth": 0, "mute": cat == "mix", "color": color}
+                "kind": "audio", "depth": 0, "mute": cat == "mix", "color": color,
+                "gain_db": a.get("auto_gain_db"),
+                "cleanup": {k: v for k, v in a["cleanup"].items() if k != "reasons"} if a.get("cleanup") else None}
         children = [row for m in by_wav.get(a["file"], []) for row in part_tracks(m, cat)]
         if children:
             plan.append({"name": label(a["file"]).upper(), "kind": "folder", "depth": 1, "mute": False, "color": color})
@@ -1501,6 +1786,33 @@ def build_report(m):
     if not any_recs:
         lines += ["No file-specific problems detected.", ""]
 
+    au = m.get("auto")
+    if au:
+        lines += ["## Automatic adjustments", "",
+                  "`REAPER_IMPORT.lua` applies these. All of them can be changed or switched off in REAPER, "
+                  "and the original files are not modified.", ""]
+        st = au.get("gain_staging")
+        if st:
+            lines.append(f"- **Gain staging:** {st['gain_db']:+g} dB on every stem (item volume), so the summed mix "
+                         f"is near {st['target_lufs']:g} LUFS instead of about {st['estimated_mix_lufs']:g} LUFS. "
+                         "The balance between stems is unchanged.")
+            mixes = [a for a in m["audio"] if a["category"] == "mix" and a.get("auto_gain_db") is not None]
+            for a in mixes:
+                lines.append(f"- **Full-mix reference:** {a['auto_gain_db']:+g} dB, loudness-matched to the stems "
+                             "for fair comparison.")
+        cleaned = [a for a in m["audio"] if a.get("cleanup")]
+        if cleaned:
+            lines.append("- **Cleanup effect** (`JS: Suno Studio Stem Cleanup`, last effect on the stem's track):")
+            for a in cleaned:
+                lines.append(f"  - `{label(a['file'])}`: " + "; ".join(a["cleanup"]["reasons"]))
+        mc = au["master"]
+        lines.append(f"- **Master chain:** ReaEQ (flat, ready for tonal tweaks), ReaComp ({mc['comp_ratio']:g}:1 at "
+                     f"{mc['comp_threshold_db']:g} dB, attack {mc['comp_attack_ms']:g} ms, release "
+                     f"{mc['comp_release_ms']:g} ms: light glue), ReaLimit (ceiling {mc['limit_ceiling_db']:g} dB).")
+        rl = au["render_loudness"]
+        lines += [f"- **Render loudness:** normalized to {rl['lufs']:g} LUFS integrated with a "
+                  f"{rl['true_peak_db']:g} dB true-peak limit (`File` > `Render...` > Normalize/Limit).", ""]
+
     lines += ["## Warnings", ""]
     lines += [f"- {w}" for w in m["warnings"]] if m["warnings"] else ["- None."]
     lines += [
@@ -1534,7 +1846,7 @@ def safe_filename(name):
     return re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip(" .") or "part"
 
 
-def prepare(source, output, path_style="auto", instruments_path=None, min_part_notes=8, tuning=None):
+def prepare(source, output, path_style="auto", instruments_path=None, min_part_notes=8, tuning=None, auto=True):
     source, output = source.expanduser().resolve(), output.expanduser().resolve()
     if not source.is_dir():
         raise SystemExit(f"Source folder does not exist: {source}")
@@ -1713,6 +2025,17 @@ def prepare(source, output, path_style="auto", instruments_path=None, min_part_n
                           and x["suggested_audio_matches"][0]["file"] == a["file"]
                           and x["suggested_audio_matches"][0]["confidence"] in ("high", "medium")), None)
         a["instrument_advice"] = instrument_advice(a, by_file.get(best_midi["file"]) if best_midi else None)
+        a["cleanup"] = cleanup_plan(a, by_file.get(best_midi["file"]) if best_midi else None) if auto else None
+
+    staging = gain_staging(audio) if auto else None
+    if staging:
+        staged_mix = staging["estimated_mix_lufs"] + staging["gain_db"]
+        for a in audio:
+            if a["category"] != "mix":
+                a["auto_gain_db"] = staging["gain_db"]
+            elif a["integrated_lufs"] is not None:
+                # Loudness-match the full-mix reference to the staged stems for fair A/B comparison.
+                a["auto_gain_db"] = round(min(6.0, max(-30.0, staged_mix - a["integrated_lufs"])), 1)
 
     if not audio:
         warnings.append("No WAV files found. Place Suno WAV exports in the source folder.")
@@ -1745,6 +2068,9 @@ def prepare(source, output, path_style="auto", instruments_path=None, min_part_n
                            "ts_den": ts_den if bpm else None, "has_mix": mix is not None},
         "render": {"directory": to_reaper_path(output, path_style), "pattern": safe_filename(f"{source.name}_440"),
                    "samplerate": samplerate or 48000, "tail_ms": 1000},
+        "auto": {"gain_staging": staging, "cleanup": any(a.get("cleanup") for a in audio),
+                 "master": MASTER_CHAIN,
+                 "render_loudness": {"lufs": RENDER_LUFS, "true_peak_db": RENDER_TRUE_PEAK}} if auto else None,
         "audio": audio, "midi": midi, "chords": chords, "chord_markers": chord_changes(chords),
         "instruments": instruments, "warnings": warnings,
     }
@@ -1764,7 +2090,8 @@ def prepare(source, output, path_style="auto", instruments_path=None, min_part_n
         make_retune_lua({"shift": pitch_shift, "target": target, "measured": measured_a4,
                          "directory": manifest["render"]["directory"], "source": manifest["render"]["pattern"],
                          "pattern": safe_filename(f"{source.name}_{target:g}"),
-                         "samplerate": manifest["render"]["samplerate"]},
+                         "samplerate": manifest["render"]["samplerate"],
+                         "loudness": manifest["auto"]["render_loudness"] if manifest["auto"] else None},
                         output / manifest["summary"]["retune_script"])
         created += ", " + manifest["summary"]["retune_script"]
 
@@ -1791,6 +2118,9 @@ def main():
     ap.add_argument("--tuning", type=float, metavar="HZ",
                     help="Also write RETUNE_TO_<HZ>.lua, which retunes your finished mix to this A4 reference "
                          "(e.g. 432) and renders it")
+    ap.add_argument("--no-auto", action="store_true",
+                    help="Skip the automatic adjustments (gain staging, cleanup effect, master chain, "
+                         "render loudness)")
     ap.add_argument("--path-style", choices=["auto", "windows", "posix"], default="auto",
                     help="How file paths are written into REAPER_IMPORT.lua. 'auto' converts WSL paths "
                          "to Windows paths so REAPER on Windows can open them (default: auto)")
@@ -1801,7 +2131,7 @@ def main():
     src = Path(args.source)
     inst = Path(args.instruments) if args.instruments else Path(__file__).resolve().parent / "instruments.json"
     prepare(src, Path(args.output) if args.output else src / "_reconstruction_studio",
-            args.path_style, inst, args.min_part_notes, args.tuning)
+            args.path_style, inst, args.min_part_notes, args.tuning, not args.no_auto)
 
 
 if __name__ == "__main__":

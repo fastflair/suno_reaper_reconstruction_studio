@@ -16,6 +16,9 @@
   selects élastique Pro and renders it. Stems are no longer retuned at import.
 - REAPER_IMPORT.lua fills in the render settings (<song>_440.wav, 48 kHz, 24-bit WAV, stereo, tail).
 - Fixed: files from an earlier run's output folder were picked up as Suno exports.
+- Automatic adjustments (skip with --no-auto): gain staging, a cleanup JSFX per stem (high-pass,
+  mono bass, stereo width) set from the analysis, a starter master chain (ReaEQ, ReaComp,
+  ReaLimit), and render normalization to -14 LUFS / -1 dBTP.
 
 ## 1.0
 - WAV/MIDI inventory and basic audio analysis.
